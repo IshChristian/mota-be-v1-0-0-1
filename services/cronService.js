@@ -147,6 +147,8 @@ const initCron = () => {
         require("./withdrawalService").recoverStuckDispatches().catch((error) => console.error("Stuck withdrawal check failed:", error.message));
     }, 5 * 60 * 1000);
     require("./supportAlerts").startSupportAlerts();
+    // Encrypted database backup emailed every morning (08:00 Kigali by default).
+    require("./backupService").startBackupSchedule();
     // Basic polling cron - checks every hour if the day has changed since last run
     setInterval(() => {
         const today = new Date().toDateString();

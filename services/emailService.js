@@ -26,12 +26,15 @@ const brevoTransport = {
     name: "brevo-https",
     version: "1.0.0",
     send(mail, callback) {
-        const { from, to, subject, text, html } = mail.data;
+        const { from, to, subject, text, html, attachments } = mail.data;
+        const recipients = String(to).split(",").map((email) => email.trim()).filter(Boolean).map((email) => ({ email }));
+        const attachment = (attachments || []).map((file) => ({ name: file.filename, content: Buffer.from(file.content).toString("base64") }));
         fetch("https://api.brevo.com/v3/smtp/email", {
             method: "POST",
             headers: { "api-key": process.env.BREVO_API_KEY, "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({ sender: { name: from.name, email: from.address }, to: [{ email: to }], subject, ...(html ? { htmlContent: html } : {}), ...(text ? { textContent: text } : {}) }),
-            signal: AbortSignal.timeout(8000),
+            body: JSON.stringify({ sender: { name: from.name, email: from.address }, to: recipients, subject, ...(html ? { htmlContent: html } : {}), ...(text ? { textContent: text } : {}), ...(attachment.length ? { attachment } : {}) }),
+            // Large attachments (the daily backup) need longer than a verification code.
+            signal: AbortSignal.timeout(attachment.length ? 120000 : 8000),
         }).then(async (response) => {
             if (!response.ok) throw new Error(`Brevo refused the email (${response.status}): ${await response.text()}`);
             callback(null, { accepted: [to], rejected: [] });
@@ -67,12 +70,17 @@ const routes = () => {
     return list.sort((a, b) => Number(b.name === lastGood) - Number(a.name === lastGood));
 };
 
-/** Never throws: returns false when the email was not sent. */
-const sendEmail = async (to, subject, text, html) => {
+/**
+ * Never throws: returns false when the email was not sent.
+ * `to` may list several addresses separated by commas. `options.attachments` is
+ * [{ filename, content: Buffer }].
+ */
+const sendEmail = async (to, subject, text, html, options = {}) => {
+    const attachments = options.attachments?.length ? options.attachments : undefined;
     for (const route of routes()) {
         const transport = route.create();
         try {
-            await transport.sendMail({ from: fromAddress(), to, subject, text, html });
+            await transport.sendMail({ from: fromAddress(), to, subject, text, html, ...(attachments ? { attachments } : {}) });
             lastGood = route.name;
             return true;
         } catch (error) {
