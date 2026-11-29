@@ -129,7 +129,7 @@ const daySummary = async (key) => {
     const created = { createdAt: { $gte: start, $lt: end } };
     const [byRole, rides, moves, totalUsers] = await Promise.all([
         User.aggregate([{ $match: created }, { $group: { _id: "$role", count: { $sum: 1 } } }]),
-        Ride.aggregate([{ $match: { rideStatus: "completed", completedAt: { $gte: start, $lt: end } } }, { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ["$fare", 0] } } } }]),
+        Ride.aggregate([{ $match: { rideStatus: "completed", completedAt: { $gte: start, $lt: end } } }, { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ["$fare", 0] } }, commission: { $sum: { $abs: { $ifNull: ["$commissionAmount", 0] } } } } }]),
         MoveRequest.countDocuments(created),
         User.countDocuments({}),
     ]);
@@ -141,6 +141,7 @@ const daySummary = async (key) => {
         newAccounts: byRole.reduce((sum, r) => sum + r.count, 0),
         ridesCompleted: rides[0]?.count || 0,
         rideValue: rides[0]?.value || 0,
+        commission: rides[0]?.commission || 0,
         movesRequested: moves,
         totalUsers,
     };
@@ -174,19 +175,19 @@ const emailBody = ({ key, summary, counts, documents, size, part, parts, fileNam
 };
 
 /** Takes today's run (or a retry/manual re-run of it). Returns null when another run owns it. */
-const claim = async (key, trigger, now) => {
+const claim = async (key, trigger, now, Model = BackupRun) => {
     try {
-        return await BackupRun.create({ dateKey: key, trigger, startedAt: now });
+        return await Model.create({ dateKey: key, trigger, startedAt: now });
     } catch (error) {
         if (error?.code !== 11000) throw error;
     }
-    const existing = await BackupRun.findOne({ dateKey: key }).lean();
+    const existing = await Model.findOne({ dateKey: key }).lean();
     if (!existing) return null;
     const stale = existing.status === "running" && now - existing.startedAt > STALE_RUN_MS;
     const retry = existing.status === "failed" && existing.attempts < MAX_ATTEMPTS && now - (existing.finishedAt || existing.startedAt) > RETRY_AFTER_MS;
     const manual = trigger === "manual" && existing.status !== "running";
     if (!stale && !retry && !manual) return null;
-    return BackupRun.findOneAndUpdate(
+    return Model.findOneAndUpdate(
         { _id: existing._id, status: existing.status, attempts: existing.attempts },
         { $set: { status: "running", trigger, startedAt: now, finishedAt: null, error: "" }, $inc: { attempts: 1 } },
         { returnDocument: "after" },
@@ -258,7 +259,7 @@ const startBackupSchedule = () => {
 };
 
 module.exports = {
-    runBackup, checkDue, backupStatus, daySummary, startBackupSchedule,
+    runBackup, checkDue, backupStatus, daySummary, startBackupSchedule, claim, sendHour, KIGALI_OFFSET_MS,
     encrypt, decrypt, dumpDatabase, parseBackup, splitParts,
     dateKey, kigaliHour, dayWindow, previousKey, nextRunAt,
 };

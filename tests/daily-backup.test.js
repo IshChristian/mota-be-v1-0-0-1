@@ -150,3 +150,23 @@ test("a new account emails the MOTA team, with the name escaped", async () => {
     assert.ok(!alert.htmlContent.includes("<b>Eric</b>"));
     assert.ok(!alert.textContent.includes("1199080012345678"), "national ID stays out of email");
 });
+
+test("08:00 dashboard report: styled HTML email with the PDF attached, once a day", async () => {
+    process.env.REPORT_EMAIL_TO = "tiangroupinnovation@gmail.com";
+    const report = fx.load("services/dailyReportService.js");
+    await fx.makePassenger({ createdAt: new Date("2026-11-28T10:00:00Z") });
+    assert.equal(await report.checkDue(AT_0755), null);
+    const run = await report.checkDue(AT_0805);
+    assert.equal(run.status, "sent", run.error);
+    const mail = mails.find((m) => /MOTA daily report/.test(m.subject));
+    assert.ok(mail);
+    assert.deepEqual(mail.to, [{ email: "tiangroupinnovation@gmail.com" }]);
+    assert.match(mail.subject, /2026-11-28/);
+    assert.match(mail.htmlContent, /DAILY OPERATIONS REPORT/);
+    assert.match(mail.htmlContent, /New passengers/);
+    assert.match(mail.htmlContent, /Needs attention today|Nothing urgent/);
+    assert.equal(mail.attachment[0].name, "MOTA-daily-report-2026-11-28.pdf");
+    assert.equal(Buffer.from(mail.attachment[0].content, "base64").subarray(0, 5).toString(), "%PDF-");
+    assert.equal(await report.checkDue(new Date(AT_0805.getTime() + 3600 * 1000)), null, "not twice");
+    delete process.env.REPORT_EMAIL_TO;
+});

@@ -247,6 +247,14 @@ router.get("/backups/status", authorize("analytics:view"), async (_req, res) => 
     try { res.json({ data: await require("../services/backupService").backupStatus() }); }
     catch (error) { res.status(500).json({ message: "Unable to load backup status" }); }
 });
+router.post("/reports/daily/run", authorize("analytics:view"), async (_req, res) => {
+    const DailyReportRun = require("../models/DailyReportRun");
+    const { dateKey } = require("../services/backupService");
+    const running = await DailyReportRun.findOne({ dateKey: dateKey(), status: "running" }).lean().catch(() => null);
+    if (running) return res.status(409).json({ message: "The daily report is being sent right now." });
+    void require("../services/dailyReportService").runDailyReport({ trigger: "manual" }).catch(() => {});
+    res.status(202).json({ message: "Daily report started. It will arrive by email in a minute." });
+});
 router.post("/backups/run", authorize("settings:general"), async (req, res) => {
     const BackupRun = require("../models/BackupRun");
     const backup = require("../services/backupService");

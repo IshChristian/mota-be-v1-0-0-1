@@ -149,6 +149,8 @@ const initCron = () => {
     require("./supportAlerts").startSupportAlerts();
     // Encrypted database backup emailed every morning (08:00 Kigali by default).
     require("./backupService").startBackupSchedule();
+    // The whole admin dashboard as a styled email + PDF, same hour.
+    require("./dailyReportService").startDailyReportSchedule();
     // Basic polling cron - checks every hour if the day has changed since last run
     setInterval(() => {
         const today = new Date().toDateString();
