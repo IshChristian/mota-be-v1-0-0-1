@@ -1,3 +1,4 @@
+const { notifyNewSignup } = require("../services/signupAlertService");
 const referralService = require('../services/referralService');
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
@@ -123,6 +124,9 @@ const register = async (req, res) => {
             try { await sendSMS(referral.referrer.phone, "Someone joined MOTA using your code. View referral status in the app.", "referral_reward"); }
             catch (error) { console.error("Referral notification delivery failed"); }
         }
+
+        // Tell the MOTA team someone joined (not awaited; never fails the registration).
+        void notifyNewSignup(newUser);
 
         // No phone code at sign-up: a successful MoMo payment from this number proves it
         // (services/phoneProofService.js). verify-otp/resend-otp stay for older app versions.

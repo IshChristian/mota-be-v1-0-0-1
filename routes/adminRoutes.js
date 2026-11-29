@@ -241,6 +241,29 @@ router.delete("/users/:id", authorize("user:delete"), adminController.deleteUser
  */
 router.get("/stats", authorize("analytics:view"), adminController.getStats);
 router.get("/operations-insights", authorize("analytics:view"), operationsInsightsController.getOperationsInsights);
+// Daily backup: status (also in operations-insights) and "send it now". The run happens in the
+// background (a big database can take minutes); the overview shows the result when it finishes.
+router.get("/backups/status", authorize("analytics:view"), async (_req, res) => {
+    try { res.json({ data: await require("../services/backupService").backupStatus() }); }
+    catch (error) { res.status(500).json({ message: "Unable to load backup status" }); }
+});
+router.post("/reports/daily/run", authorize("analytics:view"), async (_req, res) => {
+    const DailyReportRun = require("../models/DailyReportRun");
+    const { dateKey } = require("../services/backupService");
+    const running = await DailyReportRun.findOne({ dateKey: dateKey(), status: "running" }).lean().catch(() => null);
+    if (running) return res.status(409).json({ message: "The daily report is being sent right now." });
+    void require("../services/dailyReportService").runDailyReport({ trigger: "manual" }).catch(() => {});
+    res.status(202).json({ message: "Daily report started. It will arrive by email in a minute." });
+});
+router.post("/backups/run", authorize("settings:general"), async (req, res) => {
+    const BackupRun = require("../models/BackupRun");
+    const backup = require("../services/backupService");
+    const running = await BackupRun.findOne({ dateKey: backup.dateKey(), status: "running" }).lean().catch(() => null);
+    if (running) return res.status(409).json({ message: "A backup is being made right now." });
+    void backup.runBackup({ trigger: "manual" }).catch(() => {});
+    await require("../services/auditService").log({ actorId: req.user._id, actorRole: req.user.role, action: "backup_requested", targetType: "BackupRun", metadata: {}, ipAddress: req.ip }).catch(() => {});
+    res.status(202).json({ message: "Backup started. It will be emailed in a few minutes." });
+});
 
 /**
  * @swagger
