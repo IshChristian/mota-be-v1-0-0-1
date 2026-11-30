@@ -48,3 +48,9 @@ test("a request from an unknown site gets no CORS headers", async () => {
     const res = await request(app).get("/api/platform/mobile-release").set("Origin", "https://evil.example");
     assert.equal(res.headers["access-control-allow-origin"], undefined);
 });
+
+test("the public website domains can send HomeMove quick requests", () => {
+    for (const origin of ["https://mota.tiangroupinv.rw", "https://mota.africa", "https://www.mota.africa"]) {
+        assert.equal(isAllowedOrigin(origin), true, origin);
+    }
+});

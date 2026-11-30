@@ -8,7 +8,7 @@ const Notification = require("../models/Notification");
 const { effectivePermissions } = require("./reportAccess");
 
 // MOTA HomeMove — house moving with partner trucks. Customers book, the team quotes (after a
-// free home visit when asked), the customer accepts, the team assigns a partner truck.
+// home visit when asked: 10,000 RWF, paid to the supervisor on site after the check-up), the customer accepts, the team assigns a partner truck.
 // Prices here are starting assumptions for the owner to confirm; staff edit them in admin.
 
 const DEFAULT_TRUCKS = [
@@ -24,7 +24,7 @@ const EXTRAS = {
     assemblyPrice: 15000,
     stairsPricePerFloor: 2000, // per floor climbed without a lift, each end
     includedKm: 25, // inside Kigali: the truck's range covers it
-    visitFee: 0, // home visits are free
+    visitFee: 10000, // paid to our supervisor on site after the check-up; never charged in the app
     maxLoaders: 12,
 };
 
@@ -128,7 +128,7 @@ function readInput(body = {}, { forEstimate = false } = {}) {
     if (!Number.isInteger(loaders) || loaders < 0 || loaders > EXTRAS.maxLoaders) throw bad(`Choose between 0 and ${EXTRAS.maxLoaders} loaders.`);
     const wantsVisit = body.wantsVisit === true;
     const truckKey = body.truckKey ? String(body.truckKey) : null;
-    if (!wantsVisit && !truckKey && !forEstimate) throw bad("Choose a truck, or ask for a free home visit.");
+    if (!wantsVisit && !truckKey && !forEstimate) throw bad("Choose a truck, or ask for a home visit.");
     const input = {
         from, to, items, loaders, wantsVisit, truckKey,
         homeSize: body.homeSize,
@@ -149,6 +149,69 @@ function readInput(body = {}, { forEstimate = false } = {}) {
         source: text(body.source, 40) || "app",
         campaign: text(body.campaign, 60),
     };
+}
+
+// ── Website quick request (no account) ─────────────────────────────────────
+
+const QUICK_SIZES = ["few_items", "one_bedroom", "two_bedroom", "four_plus", "office"];
+const QUICK_CHECKS = ["none", "home_visit", "online_meeting"];
+const MAX_OPEN_PER_GUEST_PHONE = 3;
+const RW_MOBILE = /^(?:\+?250|0)(7[2389]\d{7})$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/** Validated input from the website's short form. Places are free text; the team calls to confirm. */
+function readQuickInput(body = {}) {
+    const name = text(body.name, 80);
+    if (!name) throw bad("Enter your name.");
+    const digits = text(body.phone, 30).replace(/[\s-]/g, "");
+    const mobile = digits.match(RW_MOBILE);
+    if (!mobile) throw bad("Enter a Rwanda mobile number, for example 0788 123 456.");
+    const email = text(body.email, 120).toLowerCase();
+    if (email && !EMAIL.test(email)) throw bad("Check your email address, or leave it empty.");
+    const place = (value, label) => {
+        const v = text(value, 160);
+        if (!v) throw bad(`Tell us where you're moving ${label}.`);
+        return { name: v, address: "", latitude: null, longitude: null, placeType: "other", floor: 0, hasElevator: false, truckAccess: "at_door" };
+    };
+    const from = place(body.from, "from");
+    const to = place(body.to, "to");
+    if (!QUICK_SIZES.includes(body.homeSize)) throw bad("Choose the size of the home you're moving.");
+    const check = body.check === undefined || body.check === "" ? "none" : body.check;
+    if (!QUICK_CHECKS.includes(check)) throw bad("Choose how you'd like us to check your things.");
+    const truckKey = body.truckKey ? String(body.truckKey).slice(0, 20) : null;
+    return {
+        guest: { name, email }, contactPhone: `+250${mobile[1]}`, from, to,
+        homeSize: body.homeSize, check, truckKey,
+        wantsVisit: check === "home_visit", onlineMeeting: check === "online_meeting",
+        moveDate: readDate(body.moveDate, "moving date", false),
+        notes: text(body.notes, 1000),
+        source: text(body.source, 40) || "website",
+        campaign: text(body.campaign, 60),
+    };
+}
+
+async function createQuick(body = {}) {
+    // Honeypot: people never see this field, bots fill it. Answer like a success and keep nothing.
+    if (text(body.website, 200)) return { ref: `HM-${crypto.randomBytes(3).toString("hex").toUpperCase()}`, estimate: null, check: "none", fake: true };
+    const { check, ...input } = readQuickInput(body);
+    const open = await MoveRequest.countDocuments({ channel: "web_quick", contactPhone: input.contactPhone, status: { $in: ACTIVE } });
+    if (open >= MAX_OPEN_PER_GUEST_PHONE) throw bad("You already have 3 open requests. We'll call you soon, or message us on WhatsApp.", 429);
+    const list = await trucks();
+    const truck = list.find((t) => t.key === input.truckKey) || list.find((t) => t.key === recommendKey(list, input.homeSize));
+    const move = await MoveRequest.create({
+        ...input,
+        truckKey: truck && truck.key === input.truckKey ? truck.key : null,
+        ref: await newRef(),
+        userId: null,
+        channel: "web_quick",
+        loaders: 0,
+        estimate: truck ? { min: truck.priceMin, max: truck.priceMax, distanceKm: null } : undefined,
+        status: "requested",
+        statusHistory: [{ status: "requested", at: new Date(), note: "Website request, no account" }],
+    });
+    const extra = move.wantsVisit ? " (home visit requested)" : move.onlineMeeting ? " (online meeting requested on Calendly)" : "";
+    void notifyStaff(move, "New website moving request", `${move.ref}: ${move.guest.name}, ${move.from.name} → ${move.to.name}${extra}. Call ${move.contactPhone}.`);
+    return { ref: move.ref, estimate: truck ? { min: truck.priceMin, max: truck.priceMax } : null, check };
 }
 
 async function estimate(input) {
@@ -370,7 +433,7 @@ async function adminUpdateTruck(key, body = {}) {
 
 module.exports = {
     DEFAULT_TRUCKS, EXTRAS, ITEM_KEYS, NEXT,
-    catalog, readInput, estimate, recommendKey, haversineKm,
+    catalog, readInput, readQuickInput, createQuick, estimate, recommendKey, haversineKm,
     create, listMine, getMine, cancelMine, acceptQuote,
     adminList, adminGet, adminUpdate, adminTrucks, adminUpdateTruck,
 };
