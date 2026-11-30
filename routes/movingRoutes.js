@@ -1,13 +1,15 @@
 const express = require("express");
 const { protect } = require("../middleware/authMiddleware");
+const { rateLimit } = require("express-rate-limit");
 const moving = require("../services/movingService");
+const { ipKey } = require("../middleware/rateLimitKeys");
 
 // MOTA HomeMove (house moving). Catalog is public so the landing page and signed-out app can show it.
 const router = express.Router();
 
 const handle = (fn, fallback) => async (req, res) => {
     try {
-        res.status(req.method === "POST" && req.path === "/" ? 201 : 200).json({ data: await fn(req) });
+        res.status(req.method === "POST" && (req.path === "/" || req.path === "/quick") ? 201 : 200).json({ data: await fn(req) });
     } catch (error) {
         if (!error.status) console.error(fallback, error);
         res.status(error.status || 500).json({ message: error.status ? error.message : fallback });
@@ -42,9 +44,27 @@ router.post("/estimate", protect, handle((req) => moving.estimate(moving.readInp
 
 /**
  * @swagger
+ * /api/moves/quick:
+ *   post:
+ *     summary: Website quick request with no account (name, phone, email?, from, to, homeSize, moveDate?, check)
+ *     description: check is none, home_visit (10,000 RWF paid on site) or online_meeting (Calendly). Limited to 5 an hour per address.
+ *     tags: [Moving]
+ */
+const quickLimit = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: 5,
+    keyGenerator: ipKey,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { message: "Too many requests. Please try again later or message us on WhatsApp." },
+});
+router.post("/quick", quickLimit, handle((req) => moving.createQuick(req.body).then(({ fake, ...data }) => data), "Unable to send this request"));
+
+/**
+ * @swagger
  * /api/moves:
  *   post:
- *     summary: Book a move (truck chosen, or a free home visit requested)
+ *     summary: Book a move (truck chosen, or a home visit requested)
  *     tags: [Moving]
  *     security: [{ bearerAuth: [] }]
  *   get:
