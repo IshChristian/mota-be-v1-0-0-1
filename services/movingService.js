@@ -210,6 +210,7 @@ async function createQuick(body = {}) {
         statusHistory: [{ status: "requested", at: new Date(), note: "Website request, no account" }],
     });
     const extra = move.wantsVisit ? " (home visit requested)" : move.onlineMeeting ? " (online meeting requested on Calendly)" : "";
+    void require("./moveAlertService").notifyNewGuestMove(move);
     void notifyStaff(move, "New website moving request", `${move.ref}: ${move.guest.name}, ${move.from.name} → ${move.to.name}${extra}. Call ${move.contactPhone}.`);
     return { ref: move.ref, estimate: truck ? { min: truck.priceMin, max: truck.priceMax } : null, check };
 }
@@ -256,6 +257,7 @@ const STATUS_MESSAGES = {
 };
 
 async function notifyCustomer(move) {
+    if (!move.userId) return; // website requests have no account: the team phones them instead
     const [title, message] = STATUS_MESSAGES[move.status](move);
     try {
         await Notification.create({ userId: move.userId, title, message, type: "in_app", metadata: { category: "moving", moveId: String(move._id), status: move.status } });
@@ -335,13 +337,14 @@ async function acceptQuote(user, id) {
 
 // ── Staff ───────────────────────────────────────────────────────────────────
 
-async function adminList({ status, q, page = 1, limit = 30 } = {}) {
+async function adminList({ status, q, channel, page = 1, limit = 30 } = {}) {
     const query = {};
+    if (channel === "web_quick") query.channel = "web_quick";
     if (status === "active") query.status = { $in: ACTIVE };
     else if (STATUSES.includes(status)) query.status = status;
     if (q) {
         const safe = String(q).trim().slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        query.$or = [{ ref: new RegExp(safe, "i") }, { contactPhone: new RegExp(safe) }, { "from.name": new RegExp(safe, "i") }, { "to.name": new RegExp(safe, "i") }];
+        query.$or = [{ ref: new RegExp(safe, "i") }, { contactPhone: new RegExp(safe) }, { "from.name": new RegExp(safe, "i") }, { "to.name": new RegExp(safe, "i") }, { "guest.name": new RegExp(safe, "i") }, { "guest.email": new RegExp(safe, "i") }];
     }
     const p = Math.max(1, Number(page) || 1);
     const l = Math.min(100, Math.max(1, Number(limit) || 30));

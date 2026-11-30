@@ -98,3 +98,39 @@ test("app booking still requires map coordinates", async () => {
     }).expect(400);
     assert.match(res.body.message, /map/);
 });
+
+test("staff can quote a guest request; no notification is made without a user", async (t) => {
+    const ref = (await send(quick({ check: "home_visit" })).expect(201)).body.data.ref;
+    const move = await MoveRequest.findOne({ ref }).lean();
+    const ops = await User.create({ firstName: "Staff", lastName: "Ops", phone: `+25079${String(6000000 + ++seq).slice(-7)}`, role: "caller_support", isActive: true, isVerified: true });
+    const patch = (body) => request(app).patch(`/api/admin/moves/${move._id}`).set(bearer(ops)).send(body);
+    const errors = [];
+    const original = console.error;
+    console.error = (...args) => { errors.push(args.join(" ")); };
+    t.after(() => { console.error = original; });
+    await patch({ status: "visit_scheduled", visitScheduledAt: new Date(Date.now() + 864e5).toISOString() }).expect(200);
+    await patch({ status: "visited" }).expect(200);
+    await patch({ status: "quoted", quoteAmount: 140000 }).expect(200);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await Notification.countDocuments({ userId: null }), 0);
+    assert.equal(await Notification.countDocuments({ userId: { $exists: false } }), 0);
+    assert.deepEqual(errors.filter((e) => /notification failed/i.test(e)), []);
+});
+
+test("guest move email alert stays off in tests and never throws", async () => {
+    const { notifyNewGuestMove } = load("services/moveAlertService.js");
+    const move = await MoveRequest.findOne({ channel: "web_quick" }).lean();
+    assert.equal(await notifyNewGuestMove(move), false);
+    assert.equal(await notifyNewGuestMove(null), false);
+});
+
+test("admin list filters website requests and finds guests by name or email", async () => {
+    const ref = (await send(quick({ name: "Zawadi Uwase", email: "zawadi@example.com" })).expect(201)).body.data.ref;
+    const ops = await User.create({ firstName: "Staff", lastName: "List", phone: `+25079${String(7000000 + ++seq).slice(-7)}`, role: "caller_support", isActive: true, isVerified: true });
+    const list = (query) => request(app).get("/api/admin/moves").query(query).set(bearer(ops)).expect(200).then((r) => r.body.data);
+    const web = await list({ status: "", channel: "web_quick", limit: 100 });
+    assert.ok(web.items.length > 0);
+    assert.ok(web.items.every((m) => m.channel === "web_quick"));
+    assert.deepEqual((await list({ status: "", q: "Zawadi" })).items.map((m) => m.ref), [ref]);
+    assert.deepEqual((await list({ status: "", q: "zawadi@example" })).items.map((m) => m.ref), [ref]);
+});
