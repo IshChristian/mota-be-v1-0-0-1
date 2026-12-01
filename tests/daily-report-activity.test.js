@@ -99,6 +99,11 @@ test("POST /api/reports/daily/wake: before 08:00 nothing; after, it sends once a
     assert.equal(early.status, 200);
     assert.ok(["not_due", "sent", "failed", "running"].includes(early.body.report), JSON.stringify(early.body));
 
+    const viaGet = await request(app).get("/api/reports/daily/wake");
+    assert.equal(viaGet.status, 200);
+    assert.equal(viaGet.headers["cache-control"], "no-store");
+    assert.ok("report" in viaGet.body);
+
     const wake = fx.load("services/dailyReportService.js").wake;
     assert.deepEqual(await wake(new Date("2026-11-29T05:55:00Z")), { date: "2026-11-29", due: false, report: "not_due", backup: "not_due" });
     const first = await wake(AT_0805);
