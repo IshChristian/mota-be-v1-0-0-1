@@ -31,6 +31,25 @@ const handle = (fn) => async (req, res) => {
       });
   }
 };
+// Public on purpose: a sleeping server (Render free plan) has no timer running at 08:00, so a
+// scheduled job calls this to wake it. It can only send today's report/backup to the configured
+// owner address, once a day, and it answers with status words only (no numbers, no errors).
+// GET as well as POST: the cloud job can only reach this server through a page fetcher (GET).
+const wakeLimit = require("express-rate-limit").rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 12,
+  keyGenerator: require("../middleware/rateLimitKeys").ipKey,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+});
+const wakeHandler = async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  try { res.json(await require("../services/dailyReportService").wake()); }
+  catch (error) { console.error("Daily wake failed:", error.message); res.status(500).json({ message: "Could not check the daily report." }); }
+};
+router.post("/daily/wake", wakeLimit, wakeHandler);
+router.get("/daily/wake", wakeLimit, wakeHandler);
+
 router.use(protect, authorize("admin:access"), (req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();

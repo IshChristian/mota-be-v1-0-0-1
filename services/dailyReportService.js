@@ -5,6 +5,7 @@
 //   REPORT_EMAIL_TO   recipients, comma-separated (default tiangroupinnovation@gmail.com; empty = off)
 //   BACKUP_HOUR       shared send hour (default 8)
 //   BACKUP_ENABLED=false also stops this schedule
+//   ADMIN_WEB_URL     link to the live admin overview (default https://mota-admin-web-app.vercel.app)
 const path = require("path");
 const PDFDocument = require("pdfkit");
 const DailyReportRun = require("../models/DailyReportRun");
@@ -30,6 +31,60 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const sum = (obj) => Object.values(obj || {}).reduce((a, b) => a + b, 0);
 const pct = (now, before) => (!before ? (now ? "new" : "—") : `${now >= before ? "▲" : "▼"} ${Math.abs(Math.round(((now - before) / before) * 100))}%`);
 
+const ADMIN_URL = () => `${String(process.env.ADMIN_WEB_URL || "https://mota-admin-web-app.vercel.app").replace(/\/+$/, "")}/`;
+const sourceLabel = (s) => [s.source || "website", s.campaign].filter(Boolean).join(" · ");
+
+/** What happened in the system on Kigali day `day` (texts, cash-outs, support, staff actions...). */
+const activityFor = async (day) => {
+    const { start, end } = backup.dayWindow(day);
+    const inDay = { $gte: start, $lt: end };
+    const SmsLog = require("../models/SmsLog");
+    const WithdrawalRequest = require("../models/WithdrawalRequest");
+    const SupportCase = require("../models/SupportCase");
+    const AuditLog = require("../models/AuditLog");
+    const DriverKyc = require("../models/DriverKyc");
+    const PromoRedemption = require("../models/PromoRedemption");
+    const Referral = require("../models/Referral");
+    const [sms, paid, supportOpened, supportClosed, staff, kyc, promos, referrals] = await Promise.all([
+        SmsLog.aggregate([{ $match: { sentAt: inDay } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+        WithdrawalRequest.aggregate([{ $match: { status: "successful", updatedAt: inDay } }, { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: "$amount" } } }]),
+        SupportCase.countDocuments({ createdAt: inDay }),
+        SupportCase.countDocuments({ status: { $in: ["resolved", "closed"] }, updatedAt: inDay }),
+        AuditLog.aggregate([{ $match: { timestamp: inDay } }, { $group: { _id: "$action", count: { $sum: 1 } } }, { $sort: { count: -1, _id: 1 } }]),
+        DriverKyc.countDocuments({ createdAt: inDay }),
+        PromoRedemption.aggregate([{ $match: { status: "redeemed", redeemedAt: inDay } }, { $group: { _id: null, count: { $sum: 1 }, discount: { $sum: "$discount" } } }]),
+        Referral.countDocuments({ createdAt: inDay }),
+    ]);
+    const smsBy = Object.fromEntries(sms.map((r) => [r._id, r.count]));
+    return {
+        smsSent: smsBy.sent || 0,
+        smsFailed: smsBy.failed || 0,
+        payoutsPaid: { count: paid[0]?.count || 0, amount: paid[0]?.amount || 0 },
+        supportOpened, supportClosed,
+        staffActions: staff.reduce((a, r) => a + r.count, 0),
+        topStaffActions: staff.slice(0, 6).map((r) => [r._id, r.count]),
+        kycSubmitted: kyc,
+        promosRedeemed: { count: promos[0]?.count || 0, discount: promos[0]?.discount || 0 },
+        referrals,
+    };
+};
+
+/** Website HomeMove leads (no-account form) yesterday and over the last 7 days, by source/campaign. */
+const marketingFor = async (day, weekStartDay) => {
+    const MoveRequest = require("../models/MoveRequest");
+    const { start, end } = backup.dayWindow(day);
+    const weekStart = backup.dayWindow(weekStartDay).start;
+    const [bySource, week] = await Promise.all([
+        MoveRequest.aggregate([{ $match: { channel: "web_quick", createdAt: { $gte: start, $lt: end } } }, { $group: { _id: { source: "$source", campaign: "$campaign" }, count: { $sum: 1 } } }, { $sort: { count: -1 } }]),
+        MoveRequest.countDocuments({ channel: "web_quick", createdAt: { $gte: weekStart, $lt: end } }),
+    ]);
+    return {
+        websiteMoves: bySource.reduce((a, r) => a + r.count, 0),
+        websiteMovesBySource: bySource.map((r) => [sourceLabel(r._id), r.count]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+        websiteMovesWeek: week,
+    };
+};
+
 /** Gathers every dashboard number for the report of Kigali day `key` (covers the day before). */
 const collect = async (key) => {
     const User = require("../models/User");
@@ -47,11 +102,12 @@ const collect = async (key) => {
         WithdrawalRequest.aggregate([{ $match: { status: { $in: ["queued", "processing", "provider_pending", "manual_required"] } } }, { $group: { _id: "$status", count: { $sum: 1 }, amount: { $sum: "$amount" } } }]),
         User.aggregate([{ $match: { role: "driver" } }, { $group: { _id: { $ifNull: ["$registrationStatus", "unknown"] }, count: { $sum: 1 } } }]),
     ]);
+    const [activity, marketing] = await Promise.all([activityFor(days[days.length - 1]), marketingFor(days[days.length - 1], days[0])]);
     const yesterday = week[week.length - 1];
     const before = week.slice(0, -1);
     const avg = (field) => before.reduce((a, d) => a + (d[field] || 0), 0) / Math.max(1, before.length);
     return {
-        key, yesterday, week, totals, insights,
+        key, yesterday, week, totals, insights, activity, marketing,
         trend: Object.fromEntries(["newPassengers", "newDrivers", "ridesCompleted", "rideValue", "commission", "movesRequested"].map((f) => [f, pct(yesterday[f] || 0, avg(f))])),
         activeMoves: Object.fromEntries(moves.map((m) => [m._id, m.count])),
         payouts: Object.fromEntries(payouts.map((p) => [p._id, { count: p.count, amount: p.amount }])),
@@ -71,6 +127,7 @@ const actionItems = (d) => {
     if (cases) items.push(`${cases} open support case${cases > 1 ? "s" : ""}`);
     const newMoves = d.activeMoves.requested || 0;
     if (newMoves) items.push(`${newMoves} HomeMove request${newMoves > 1 ? "s" : ""} waiting for a call and a price`);
+    if (d.activity?.smsFailed) items.push(`${d.activity.smsFailed} text message${d.activity.smsFailed > 1 ? "s (SMS) failed" : " (SMS) failed"} yesterday: check the SMS account`);
     const b = d.insights.backup;
     if (b && !b.configured) items.push("Daily backup is not set up (BACKUP_EMAIL_TO / BACKUP_PASSPHRASE)");
     else if (b?.last?.status === "failed") items.push(`Last backup failed: ${b.last.error}`);
@@ -87,6 +144,24 @@ const kpis = (d) => [
 ];
 
 const sections = (d) => [
+    ["System activity yesterday", [
+        ["New accounts", n(d.yesterday.newAccounts)],
+        ["Text messages (SMS) sent", n(d.activity.smsSent)],
+        ["Text messages (SMS) failed", n(d.activity.smsFailed)],
+        ["Driver cash-outs paid", `${n(d.activity.payoutsPaid.count)} · ${rwf(d.activity.payoutsPaid.amount)}`],
+        ["Driver KYC files sent", n(d.activity.kycSubmitted)],
+        ["Support cases opened / resolved", `${n(d.activity.supportOpened)} / ${n(d.activity.supportClosed)}`],
+        ["Promo codes used", `${n(d.activity.promosRedeemed.count)} · ${rwf(d.activity.promosRedeemed.discount)} off`],
+        ["Staff actions in the admin", n(d.activity.staffActions)],
+        ...d.activity.topStaffActions.map(([k, v]) => [`  ${words(k)}`, n(v)]),
+    ]],
+    ["Marketing and growth", [
+        ["New accounts, last 7 days", n(d.week.reduce((a, w) => a + (w.newAccounts || 0), 0))],
+        ["Referral sign-ups yesterday", n(d.activity.referrals)],
+        ["Website house-move requests yesterday", n(d.marketing.websiteMoves)],
+        ...d.marketing.websiteMovesBySource.map(([k, v]) => [`  from ${k}`, n(v)]),
+        ["Website house-move requests, last 7 days", n(d.marketing.websiteMovesWeek)],
+    ]],
     ["Platform totals", [["All accounts", n(d.totals.totalUsers)], ["Drivers", n(d.totals.totalDrivers)], ["Active rides now", n(d.totals.activeRides)], ["Rides completed (all time)", n(d.totals.completedRides)], ["Commission (all time)", rwf(d.totals.totalRevenue)]]],
     ["Active rides by status", Object.entries(d.insights.activeRidesByStatus).map(([k, v]) => [words(k), n(v)])],
     ["Drivers by registration", Object.entries(d.driversByRegistration).map(([k, v]) => [words(k), n(v)])],
@@ -114,7 +189,8 @@ const renderHtml = (d) => {
 <tr><td style="background:${DARK};border-radius:16px 16px 0 0;padding:24px;">
 <div style="font-size:12px;letter-spacing:2px;color:#ff5965;font-weight:700;">MOTA · DAILY OPERATIONS REPORT</div>
 <div style="font-size:24px;font-weight:700;color:#fff;margin-top:8px;">${esc(prettyDate(d.yesterday.date))}</div>
-<div style="font-size:13px;color:#cfcfcf;margin-top:4px;">Yesterday in Kigali time · sent ${esc(prettyDate(d.key))} at 08:00 · PDF attached</div>
+<div style="font-size:13px;color:#cfcfcf;margin-top:4px;">Yesterday in Kigali time · sent ${esc(prettyDate(d.key))} · PDF attached</div>
+<a href="${esc(ADMIN_URL())}" style="display:inline-block;margin-top:14px;background:${RED};color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:9px 14px;border-radius:999px;">Open the live overview dashboard →</a>
 </td></tr>
 <tr><td style="background:#f6f4f1;padding:16px 10px 4px;"><table width="100%" cellspacing="0" cellpadding="0">${tileRows}</table></td></tr>
 <tr><td style="padding:8px 16px 24px;">
@@ -135,6 +211,7 @@ const renderText = (d) => [
     ...(actionItems(d).length ? actionItems(d).map((a) => `- ${a}`) : ["- Nothing urgent"]),
     "",
     ...sections(d).flatMap(([title, rows]) => [`${title}:`, ...(rows.length ? rows.map(([k, v]) => `  ${k}: ${v}`) : ["  Nothing waiting."]), ""]),
+    `Live overview dashboard: ${ADMIN_URL()}`,
     "The full report is attached as a PDF.",
 ].join("\n");
 
@@ -230,6 +307,27 @@ const runDailyReport = async ({ trigger = "schedule", now = new Date() } = {}) =
 
 const checkDue = async (now = new Date()) => (backup.kigaliHour(now) >= backup.sendHour() ? runDailyReport({ now }) : null);
 
+/**
+ * Called by the public wake route: runs today's backup and report if due, waits up to `waitMs`,
+ * and answers with status words only. Both runs are once a day (claim), so repeated calls are safe.
+ */
+const wake = async (now = new Date(), waitMs = 50 * 1000) => {
+    const BackupRun = require("../models/BackupRun");
+    const date = backup.dateKey(now);
+    if (backup.kigaliHour(now) < backup.sendHour()) return { date, due: false, report: "not_due", backup: "not_due" };
+    const backupOn = Boolean(String(process.env.BACKUP_EMAIL_TO || "").trim()) && process.env.BACKUP_ENABLED !== "false";
+    const work = Promise.allSettled([backupOn ? backup.checkDue(now) : null, recipients().length ? checkDue(now) : null]);
+    let timeout;
+    await Promise.race([work, new Promise((r) => { timeout = setTimeout(r, waitMs); })]);
+    clearTimeout(timeout);
+    const [b, r] = await Promise.all([BackupRun.findOne({ dateKey: date }).lean(), DailyReportRun.findOne({ dateKey: date }).lean()]);
+    return {
+        date, due: true,
+        report: !recipients().length ? "off" : r?.status || "not_started",
+        backup: !backupOn ? "off" : b?.status || "not_started",
+    };
+};
+
 let timer = null;
 const startDailyReportSchedule = () => {
     if (timer || process.env.BACKUP_ENABLED === "false" || process.env.NODE_ENV === "test" || !recipients().length) return;
@@ -238,4 +336,4 @@ const startDailyReportSchedule = () => {
     timer = setInterval(tick, CHECK_EVERY_MS);
 };
 
-module.exports = { runDailyReport, checkDue, collect, renderHtml, renderText, renderPdf, actionItems, startDailyReportSchedule };
+module.exports = { wake, runDailyReport, checkDue, collect, renderHtml, renderText, renderPdf, actionItems, startDailyReportSchedule };
