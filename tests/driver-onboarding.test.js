@@ -126,12 +126,15 @@ test("staff can't approve a driver's registration before they send verification"
     assert.equal((await User.findById(driver.user._id)).registrationStatus, "pending");
 });
 
-test("a driver approved too early and then turned off can still finish verification; a blocked one can't", async () => {
-    const driver = await makePassenger({ role: "driver", isActive: false, registrationStatus: "approved", kycLevel: "basic" });
-    assert.equal((await call(driver, "get", "/api/kyc/me")).status, 200);
-    assert.equal((await call(driver, "patch", "/api/kyc/me/draft", step1)).status, 200);
-    await User.updateOne({ _id: driver.user._id }, { $set: { activationBlocked: true } });
-    assert.equal((await call(driver, "get", "/api/kyc/me")).status, 403);
+test("every driver can open verification, but sending it never switches on an account staff turned off", async () => {
+    const early = await makePassenger({ role: "driver", isActive: false, registrationStatus: "approved", kycLevel: "basic" });
+    assert.equal((await call(early, "get", "/api/kyc/me")).status, 200);
+    assert.equal((await call(early, "patch", "/api/kyc/me/draft", step1)).status, 200);
+    const blocked = await makePassenger({ role: "driver", isActive: false, registrationStatus: "approved", kycLevel: "basic", activationBlocked: true });
+    assert.equal((await call(blocked, "get", "/api/kyc/me")).status, 200, "a blocked driver still sees step 1");
+    await call(blocked, "put", "/api/kyc/me", { ...step1, ...step2, ...step3Private });
+    assert.equal((await User.findById(blocked.user._id).lean()).isActive, false, "but is not switched on");
     const suspended = await makePassenger({ role: "driver", isActive: false, registrationStatus: "approved", kycLevel: "full" });
-    assert.equal((await call(suspended, "get", "/api/kyc/me")).status, 403, "a verified driver who was turned off stays out");
+    assert.equal((await call(suspended, "get", "/api/kyc/me")).status, 200);
+    assert.equal((await call(suspended, "get", "/api/driver/dashboard")).status, 403, "other driver screens stay closed");
 });

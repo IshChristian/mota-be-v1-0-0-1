@@ -89,7 +89,8 @@ async function submitMine(req, res) {
     // resubmission after that waits for staff. Accounts blocked by staff are never activated here.
     const autoApprove = driver && ["draft", "approved", undefined].includes(previous?.status) && !req.user.activationBlocked && !req.user.deletedAt;
     if (autoApprove) {
-      const firstTime = req.user.registrationStatus !== "approved";
+      // Only a genuine first verification switches the account on; renewing never undoes a suspension.
+      const firstTime = previous?.status !== "approved" && req.user.registrationStatus !== "approved";
       await User.findByIdAndUpdate(req.user.id, { kycLevel: "full", ...(firstTime ? { isActive: true, registrationStatus: "approved" } : {}) });
     } else {
       await User.findByIdAndUpdate(req.user.id, { kycLevel: "basic", ...(driver ? { isOnline: false } : {}) });
