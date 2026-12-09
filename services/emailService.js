@@ -1,6 +1,9 @@
-// Every email goes through nodemailer. Routes are tried in order until one delivers:
-// Brevo's HTTPS API when BREVO_API_KEY is set, the configured SMTP port, then the
-// provider's other ports. (Render's free services block 25, 465 and 587, not 2525 or HTTPS.)
+// Every email is written by nodemailer. Routes are tried in order until one delivers:
+// 1. Gmail over HTTPS (GMAIL_CLIENT_ID + GMAIL_CLIENT_SECRET + GMAIL_REFRESH_TOKEN): MOTA's own
+//    Gmail account, no email company in between. Works on Render's free plan, which blocks
+//    the SMTP ports 25, 465 and 587 but not HTTPS. Set it up with scripts/gmailAuth.js.
+// 2. Brevo's HTTPS API, only if BREVO_API_KEY is set (optional; leave it unset to not use Brevo).
+// 3. The configured SMTP port, then the provider's other port.
 const nodemailer = require("nodemailer");
 
 const ALTERNATE_PORTS = [
@@ -16,9 +19,56 @@ const host = () => process.env.SMTP_HOST || "smtp.gmail.com";
 const fromAddress = () => {
     const configured = process.env.SMTP_FROM_EMAIL || "MOTA <no-reply@mota.rw>";
     // Gmail only sends as the signed-in account (it rewrites anything else, which hurts delivery).
+    const gmailSender = process.env.GMAIL_SENDER || process.env.SMTP_USER;
+    if (gmailApiReady() && gmailSender) return { name: "MOTA", address: gmailSender };
     if (!process.env.BREVO_API_KEY && /(^|\.)gmail\.com$/i.test(host()) && process.env.SMTP_USER) return { name: "MOTA", address: process.env.SMTP_USER };
     const match = configured.match(/^\s*"?(.*?)"?\s*<(.+)>\s*$/);
     return match ? { name: match[1] || "MOTA", address: match[2] } : { name: "MOTA", address: configured.trim() };
+};
+
+const gmailApiReady = () => Boolean(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && process.env.GMAIL_REFRESH_TOKEN);
+let gmailToken = null; // { value, expiresAt, refresh }
+
+/** A short-lived Gmail access token from the long-lived refresh token (cached until a minute before expiry). */
+async function gmailAccessToken() {
+    if (gmailToken && gmailToken.refresh === process.env.GMAIL_REFRESH_TOKEN && gmailToken.expiresAt > Date.now() + 60000) return gmailToken.value;
+    const response = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: process.env.GMAIL_CLIENT_ID, client_secret: process.env.GMAIL_CLIENT_SECRET, refresh_token: process.env.GMAIL_REFRESH_TOKEN, grant_type: "refresh_token" }).toString(),
+        signal: AbortSignal.timeout(8000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || !body.access_token) {
+        gmailToken = null;
+        // invalid_grant = the refresh token was revoked or expired: run scripts/gmailAuth.js again.
+        throw new Error(`Gmail sign-in refused (${response.status} ${body.error || ""}). Run scripts/gmailAuth.js for a new GMAIL_REFRESH_TOKEN.`);
+    }
+    gmailToken = { value: body.access_token, expiresAt: Date.now() + (Number(body.expires_in) || 3600) * 1000, refresh: process.env.GMAIL_REFRESH_TOKEN };
+    return gmailToken.value;
+}
+
+/** A nodemailer transport: nodemailer builds the email, Gmail's API sends it over HTTPS. */
+const gmailTransport = {
+    name: "gmail-api",
+    version: "1.0.0",
+    send(mail, callback) {
+        mail.message.build(async (buildError, raw) => {
+            if (buildError) return callback(buildError);
+            try {
+                const token = await gmailAccessToken();
+                const response = await fetch("https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media", {
+                    method: "POST",
+                    headers: { Authorization: `Bearer ${token}`, "Content-Type": "message/rfc822" },
+                    body: raw,
+                    signal: AbortSignal.timeout(raw.length > 1000000 ? 120000 : 10000),
+                });
+                if (!response.ok) throw new Error(`Gmail refused the email (${response.status}): ${(await response.text()).slice(0, 300)}`);
+                const sent = await response.json().catch(() => ({}));
+                callback(null, { messageId: sent.id, accepted: [mail.data.to], rejected: [] });
+            } catch (error) { callback(error); }
+        });
+    },
 };
 
 /** A nodemailer transport that hands the message to Brevo over HTTPS. */
@@ -61,6 +111,7 @@ let lastGood = null;
 
 const routes = () => {
     const list = [];
+    if (gmailApiReady()) list.push({ name: "gmail https", create: () => nodemailer.createTransport(gmailTransport) });
     if (process.env.BREVO_API_KEY) list.push({ name: "brevo https", create: () => nodemailer.createTransport(brevoTransport) });
     const port = Number(process.env.SMTP_PORT) || 587;
     list.push(smtpRoute(port, process.env.SMTP_SECURE === "true" || port === 465));
@@ -85,7 +136,7 @@ const sendEmail = async (to, subject, text, html, options = {}) => {
             return true;
         } catch (error) {
             console.error(`Email not sent over ${route.name}:`, error.code || "", error.message);
-            if (!route.name.startsWith("brevo") && !UNREACHABLE.has(error.code)) return false;
+            if (!/https$/.test(route.name) && !UNREACHABLE.has(error.code)) return false;
         } finally { transport.close(); }
     }
     return false;
@@ -93,6 +144,10 @@ const sendEmail = async (to, subject, text, html, options = {}) => {
 
 /** Which routes this server can use, without sending anything. Never includes credentials. */
 const checkEmail = async () => Promise.all(routes().map(async (route) => {
+    if (route.name === "gmail https") {
+        try { await gmailAccessToken(); return { route: route.name, ok: true }; }
+        catch (error) { return { route: route.name, ok: false, error: error.message }; }
+    }
     if (route.name.startsWith("brevo")) {
         try {
             const response = await fetch("https://api.brevo.com/v3/account", { headers: { "api-key": process.env.BREVO_API_KEY }, signal: AbortSignal.timeout(8000) });

@@ -5,17 +5,36 @@ const mongoose = require("mongoose");
 const auditService = require("../services/auditService");
 
 const passengerFields = ["nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone"];
-const driverFields = ["nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "drivingLicenseNumber", "drivingLicenseDocument", "drivingLicenseExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "insuranceDocument", "insuranceExpiresAt", "vehicleRegistrationDocument", "vehicleRegistrationExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "plateNumber", "vehicleType", "powertrain", "cooperativeName"];
+const driverFields = ["driverCategory", "nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "drivingLicenseNumber", "drivingLicenseDocument", "drivingLicenseExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "insuranceDocument", "insuranceExpiresAt", "vehicleRegistrationDocument", "vehicleRegistrationExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "plateNumber", "vehicleType", "powertrain", "cooperativeName"];
 const pick = (source, fields) => fields.reduce((out, key) => { if (source[key] !== undefined) out[key] = source[key]; return out; }, {});
 const isPassenger = (role) => role === "client" || role === "passenger";
 
-// Required driver documents and their expiry fields. Renewal opens 30 days before expiry.
-const DRIVER_EXPIRY_FIELDS = { drivingLicenseExpiresAt: "drivingLicenseDocument", transportPermitExpiresAt: "transportPermitDocument", insuranceExpiresAt: "insuranceDocument", vehicleRegistrationExpiresAt: "vehicleRegistrationDocument", technicalInspectionExpiresAt: "technicalInspectionDocument" };
+// Driver documents and their expiry fields. Renewal opens 30 days before expiry.
+const DRIVER_EXPIRY_FIELDS = { drivingLicenseExpiresAt: "drivingLicenseDocument", transportPermitExpiresAt: "transportPermitDocument", insuranceExpiresAt: "insuranceDocument", vehicleRegistrationExpiresAt: "vehicleRegistrationDocument", technicalInspectionExpiresAt: "technicalInspectionDocument", vocationalCardExpiresAt: "vocationalCardDocument" };
+// Every driver needs these at sign-up (the short 3-step form)...
+const DRIVER_REQUIRED = ["nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "drivingLicenseNumber", "drivingLicenseDocument", "drivingLicenseExpiresAt", "insuranceDocument", "insuranceExpiresAt", "vehicleRegistrationDocument", "plateNumber", "vehicleType", "powertrain"];
+// ...and taxi car / moto taxi drivers also send their transport permit.
+const PUBLIC_DRIVER_REQUIRED = ["transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt"];
+const ALWAYS_TRACKED_EXPIRY = new Set(["drivingLicenseExpiresAt", "insuranceExpiresAt"]);
+// Documents a driver can add or update later, without sending the whole form for review again.
+const DRIVER_EXTRA_FIELDS = ["technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "cooperativeName", "vehicleRegistrationExpiresAt"];
+const PRIVATE_EXTRA_FIELDS = ["transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt"];
+const isPublicDriver = (record) => (record?.driverCategory || "public") === "public";
+const driverRequired = (category) => category === "private" ? DRIVER_REQUIRED : [...DRIVER_REQUIRED, ...PUBLIC_DRIVER_REQUIRED];
+/** The optional documents this driver hasn't added yet (shown as "add later" on the home screen). */
+const missingExtras = (record) => {
+  if (!record) return [];
+  const docs = ["technicalInspectionDocument", "vocationalCardDocument", ...(isPublicDriver(record) ? [] : ["transportPermitDocument"])];
+  return docs.filter((key) => !record[key]);
+};
 const RENEWAL_WINDOW_DAYS = 30;
 function renewalStatus(record) {
   const now = Date.now(), soon = now + RENEWAL_WINDOW_DAYS * 86400000;
   const expired = [], expiringSoon = [];
-  const fields = { ...DRIVER_EXPIRY_FIELDS, ...(record?.vocationalCardDocument ? { vocationalCardExpiresAt: "vocationalCardDocument" } : {}) };
+  // Licence, insurance and a taxi/moto driver's permit always count; any other document
+  // only once the driver has given its expiry date.
+  const fields = Object.fromEntries(Object.entries(DRIVER_EXPIRY_FIELDS).filter(([expiryField]) =>
+    ALWAYS_TRACKED_EXPIRY.has(expiryField) || record?.[expiryField] || (expiryField === "transportPermitExpiresAt" && isPublicDriver(record))));
   for (const [expiryField, documentField] of Object.entries(fields)) {
     const at = record?.[expiryField] ? new Date(record[expiryField]).getTime() : NaN;
     if (!Number.isFinite(at) || at <= now) expired.push({ expiryField, documentField, expiresAt: record?.[expiryField] || null });
@@ -30,7 +49,7 @@ async function getMine(req, res) {
   const Model = driver ? DriverKyc : PassengerKyc;
   const record = await Model.findOne({ userId: req.user.id });
   const renewal = driver && record?.status === "approved" ? renewalStatus(record) : undefined;
-  res.json({ data: record, kycType: driver ? "driver" : "passenger", requirements: driver ? driverFields : passengerFields, renewal });
+  res.json({ data: record, kycType: driver ? "driver" : "passenger", requirements: driver ? driverFields : passengerFields, renewal, ...(driver ? { required: driverRequired(record?.driverCategory || "public"), extrasMissing: missingExtras(record) } : {}) });
 }
 
 async function submitMine(req, res) {
@@ -39,15 +58,20 @@ async function submitMine(req, res) {
     if (!driver && !isPassenger(req.user.role)) return res.status(403).json({ message: "KYC is only available to passengers and drivers" });
     const Model = driver ? DriverKyc : PassengerKyc;
     const fields = driver ? driverFields : passengerFields;
-    const payload = pick(req.body, fields);
-    const missing = fields.filter((field) => !["dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone", "cooperativeName", "vocationalCardDocument", "vocationalCardExpiresAt"].includes(field) && !payload[field]);
+    const previous = await Model.findOne({ userId: req.user.id });
+    // A driver's saved draft fills anything the final request leaves out.
+    const saved = driver && previous ? pick(previous.toObject(), fields) : {};
+    const payload = { ...Object.fromEntries(Object.entries(saved).filter(([, v]) => v !== null && v !== "")), ...Object.fromEntries(Object.entries(pick(req.body, fields)).filter(([, v]) => v !== null && v !== "")) };
+    if (driver && !["private", "public"].includes(payload.driverCategory)) payload.driverCategory = previous?.driverCategory || "public";
+    const required = driver ? driverRequired(payload.driverCategory) : passengerFields.filter((field) => !["dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone"].includes(field));
+    const missing = required.filter((field) => !payload[field]);
     if (missing.length) return res.status(400).json({ message: `Missing required KYC fields: ${missing.join(", ")}` });
     if (driver) {
       if (!["car", "moto"].includes(payload.vehicleType) || !["electric", "diesel", "petrol"].includes(payload.powertrain)) return res.status(400).json({ message: "Select a valid vehicle and power type" });
-      const invalidExpiry = ["drivingLicenseExpiresAt", "transportPermitExpiresAt", "insuranceExpiresAt", "vehicleRegistrationExpiresAt", "technicalInspectionExpiresAt", ...(payload.vocationalCardDocument || payload.vocationalCardExpiresAt ? ["vocationalCardExpiresAt"] : [])].find((field) => !Number.isFinite(Date.parse(payload[field])) || Date.parse(payload[field]) <= Date.now());
+      // Every expiry date the driver gives must be in the future (required ones are checked above).
+      const invalidExpiry = Object.keys(DRIVER_EXPIRY_FIELDS).filter((field) => payload[field] !== undefined).find((field) => !Number.isFinite(Date.parse(payload[field])) || Date.parse(payload[field]) <= Date.now());
       if (invalidExpiry) return res.status(400).json({ message: `${invalidExpiry} must be a future date` });
     }
-    const previous = await Model.findOne({ userId: req.user.id });
     // Approved KYC stays locked, except for drivers whose documents have expired or expire soon:
     // they resubmit for review (they cannot go online with an expired document anyway).
     const renewal = previous?.status === "approved" && driver ? renewalStatus(previous) : null;
@@ -65,6 +89,60 @@ async function submitMine(req, res) {
   } catch (error) {
     res.status(error.code === 11000 ? 409 : 400).json({ message: error.code === 11000 ? "KYC identity or vehicle information is already registered" : error.message });
   }
+}
+
+const DRAFT_STATUSES = new Set([undefined, "draft", "correction", "rejected"]);
+/** Saves what the driver has filled in so far, so an unfinished form is never lost. */
+async function saveDraft(req, res) {
+  if (req.user.role !== "driver") return res.status(403).json({ message: "Only drivers save a verification draft" });
+  const previous = await DriverKyc.findOne({ userId: req.user.id });
+  if (!DRAFT_STATUSES.has(previous?.status)) return res.status(409).json({ message: previous.status === "approved" ? "Your verification is already approved." : "Your documents were already sent for review." });
+  const set = {}, errors = [];
+  for (const [key, raw] of Object.entries(pick(req.body || {}, driverFields))) {
+    if (raw === null || raw === undefined || String(raw).trim() === "") continue; // never wipe a saved value
+    const [value, error] = cleanKycValue(key, raw);
+    if (error) errors.push(error); else if (value !== undefined) set[key] = value;
+  }
+  if (errors.length) return res.status(400).json({ message: errors.join(" ") });
+  try {
+    const record = await DriverKyc.findOneAndUpdate(
+      { userId: req.user.id },
+      { $set: set, $setOnInsert: { status: "draft" } },
+      { upsert: true, returnDocument: "after", runValidators: true, setDefaultsOnInsert: true }
+    );
+    res.json({ message: "Progress saved", data: record });
+  } catch (error) {
+    res.status(error.code === 11000 ? 409 : 400).json({ message: error.code === 11000 ? "This ID or vehicle is already registered on another account" : error.message });
+  }
+}
+
+/** Adds the optional documents (inspection, vocational card, a private driver's permit) at any time. */
+async function updateExtras(req, res) {
+  if (req.user.role !== "driver") return res.status(403).json({ message: "Only drivers add vehicle documents" });
+  const record = await DriverKyc.findOne({ userId: req.user.id });
+  if (!record) return res.status(404).json({ message: "Complete your driver verification first" });
+  const allowed = [...DRIVER_EXTRA_FIELDS, ...(isPublicDriver(record) ? [] : PRIVATE_EXTRA_FIELDS)];
+  const updates = pick(req.body || {}, allowed);
+  const refused = Object.keys(req.body || {}).filter((key) => !allowed.includes(key));
+  if (refused.length) return res.status(400).json({ message: `These details change through a full review: ${refused.join(", ")}` });
+  const set = {}, errors = [];
+  for (const [key, raw] of Object.entries(updates)) {
+    if (raw === null || raw === undefined || String(raw).trim() === "") continue;
+    const [value, error] = cleanKycValue(key, raw);
+    if (error) errors.push(error);
+    else if (key.endsWith("ExpiresAt") && value.getTime() <= Date.now()) errors.push(`${key} must be a future date.`);
+    else set[key] = value;
+  }
+  if (errors.length) return res.status(400).json({ message: errors.join(" ") });
+  if (!Object.keys(set).length) return res.status(400).json({ message: "Add at least one document or detail." });
+  // A document needs its expiry date (the vocational card's is optional, as before).
+  for (const [expiry, doc] of [["technicalInspectionExpiresAt", "technicalInspectionDocument"], ["transportPermitExpiresAt", "transportPermitDocument"]]) {
+    if ((set[doc] || record[doc]) && !(set[expiry] || record[expiry])) return res.status(400).json({ message: `${expiry} is required with ${doc}.` });
+  }
+  const changed = Object.keys(set);
+  const updated = await DriverKyc.findOneAndUpdate({ _id: record._id }, { $set: set, $pull: { fieldReviews: { key: { $in: changed } }, documentReviews: { key: { $in: changed } } } }, { returnDocument: "after", runValidators: true });
+  await auditService.log({ actorId: req.user.id, actorRole: req.user.role, action: "kyc_extras_added", targetType: "DriverKyc", targetId: record._id, ipAddress: req.ip, metadata: { fields: changed } });
+  res.json({ message: "Saved. MOTA will check the new documents.", data: updated, extrasMissing: missingExtras(updated) });
 }
 
 async function adminList(req,res) {
@@ -87,7 +165,7 @@ async function adminDetail(req,res) {
 }
 
 // ── Staff field edits ───────────────────────────────────────────────────────
-const OPTIONAL_FIELDS = new Set(["dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone", "cooperativeName", "vocationalCardDocument", "vocationalCardExpiresAt"]);
+const OPTIONAL_FIELDS = new Set(["dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone", "cooperativeName", "vocationalCardDocument", "vocationalCardExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vehicleRegistrationExpiresAt"]);
 const isDocumentField = (key) => /Document$|^nationalIdFront$|^nationalIdBack$|^selfie$/.test(key);
 const isDateField = (key) => /ExpiresAt$|^dateOfBirth$/.test(key);
 
@@ -103,6 +181,7 @@ function cleanKycValue(key, raw) {
     return [date, undefined, warning];
   }
   if (key === "vehicleType") return ["car", "moto"].includes(text) ? [text] : [null, "vehicleType must be car or moto."];
+  if (key === "driverCategory") return ["private", "public"].includes(text) ? [text] : [null, "driverCategory must be private or public."];
   if (key === "powertrain") return ["electric", "diesel", "petrol"].includes(text) ? [text] : [null, "powertrain must be electric, diesel or petrol."];
   if (key === "emergencyContactPhone") {
     const phone = require("../utils/rwandaPhone").normalizeRwandaPhone(text);
@@ -204,4 +283,4 @@ async function adminReview(req, res) {
   res.json({ message: `${type} KYC ${status}`, data: record, warnings });
 }
 
-module.exports = { getMine, submitMine, adminList, adminDetail, adminReview, adminUpdateFields };
+module.exports = { getMine, submitMine, saveDraft, updateExtras, adminList, adminDetail, adminReview, adminUpdateFields };

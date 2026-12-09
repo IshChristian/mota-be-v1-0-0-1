@@ -22,7 +22,8 @@ before(async () => {
     fx = require("./fixtures");
 });
 after(async () => { global.fetch = realFetch; for (const s of sockets) s.destroy(); silent.close(); await stopStack(); });
-beforeEach(async () => { global.fetch = realFetch; delete process.env.BREVO_API_KEY; await clearDb(); });
+const clearGmail = () => { for (const k of ["GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN", "GMAIL_SENDER"]) delete process.env[k]; };
+beforeEach(async () => { global.fetch = realFetch; delete process.env.BREVO_API_KEY; clearGmail(); await clearDb(); });
 
 const unverified = () => fx.makePassenger({ email: "Aline@example.com", isEmailVerified: false, withoutKyc: true });
 const brevo = (ok) => {
@@ -84,4 +85,39 @@ test("password reset finds an email stored with capitals", async () => {
     const res = await request(app).post("/api/auth/forgot-password").send({ email: "Aline@example.com" });
     assert.equal(res.status, 200);
     assert.equal(calls.length, 1);
+});
+
+const gmail = ({ tokenOk = true, sendOk = true } = {}) => {
+    const calls = [];
+    Object.assign(process.env, { GMAIL_CLIENT_ID: "cid", GMAIL_CLIENT_SECRET: "secret", GMAIL_REFRESH_TOKEN: `refresh-${Math.random()}`, GMAIL_SENDER: "mota.rides@gmail.com" });
+    global.fetch = async (url, opts) => {
+        calls.push({ url: String(url), opts });
+        if (String(url).startsWith("https://oauth2.googleapis.com/token")) return { ok: tokenOk, status: tokenOk ? 200 : 400, json: async () => tokenOk ? { access_token: "tok", expires_in: 3599 } : { error: "invalid_grant" } };
+        return { ok: sendOk, status: sendOk ? 200 : 403, json: async () => ({ id: "m1" }), text: async () => "forbidden" };
+    };
+    return calls;
+};
+
+test("with Gmail set up, nodemailer's email goes to Gmail over HTTPS and the code verifies the email", async () => {
+    const { user } = await unverified();
+    const calls = gmail();
+    const res = await request(app).post("/api/auth/resend-email-otp").send({ email: "Aline@example.com" });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const send = calls.find((c) => c.url.startsWith("https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send"));
+    assert.ok(send, "sent through the Gmail API");
+    assert.equal(send.opts.headers.Authorization, "Bearer tok");
+    const raw = Buffer.from(send.opts.body).toString("utf8");
+    assert.match(raw, /^From: MOTA <mota\.rides@gmail\.com>/m);
+    assert.match(raw, /^To: Aline@example\.com/m);
+    const otp = raw.replace(/=\r?\n/g, "").match(/>(\d{6})</)[1];
+    assert.equal((await request(app).post("/api/auth/verify-email").send({ email: "Aline@example.com", otp })).status, 200);
+    const User = require(path.join(ROOT, "models/User.js"));
+    assert.equal((await User.findById(user._id)).isEmailVerified, true);
+});
+
+test("a refused Gmail sign-in is reported as not sent, not called sent", async () => {
+    await unverified();
+    gmail({ tokenOk: false });
+    const res = await request(app).post("/api/auth/resend-email-otp").send({ email: "Aline@example.com" }).timeout(APP_TIMEOUT);
+    assert.equal(res.status, 503);
 });
