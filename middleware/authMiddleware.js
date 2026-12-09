@@ -42,7 +42,10 @@ const authenticate = (allowOnboarding = false, statusOnly = false) => async (req
     if (!allowOnboarding && !statusOnly && user.role === "driver" && (!user.registrationPaid || user.kycLevel !== "full")) {
       return res.status(403).json({message:!user.registrationPaid ? "Complete your registration fee to continue." : "Complete KYC verification to continue."});
     }
-    if (!user.isActive && !((statusOnly && !user.deletedAt) || (allowOnboarding || statusOnly) && user.role === "driver" && user.registrationStatus !== "approved" && !user.deletedAt)) {
+    // Onboarding drivers may finish verification. That includes a driver marked approved too early
+    // (before their KYC was full) and then turned off, unless staff blocked the account.
+    const stillOnboarding = user.role === "driver" && !user.deletedAt && (user.registrationStatus !== "approved" || (user.kycLevel !== "full" && !user.activationBlocked));
+    if (!user.isActive && !((statusOnly && !user.deletedAt) || (allowOnboarding || statusOnly) && stillOnboarding)) {
       return res.status(403).json({ message: "Account is deactivated. Contact admin." });
     }
 

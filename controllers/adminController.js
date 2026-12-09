@@ -140,7 +140,15 @@ const assertKycReviewed = async (user, kycLevel) => {
     if (kycLevel !== "full" || user.kycLevel === "full") return;
     const Kyc = user.role === "driver" ? DriverKyc : ["client", "passenger"].includes(user.role) ? PassengerKyc : null;
     const kyc = Kyc && await Kyc.findOne({ userId: user._id }).select("status").lean();
-    if (kyc && kyc.status !== "approved") throw Object.assign(new Error("This person's KYC hasn't been approved. Review it on the KYC page."), { status: 409 });
+    // A driver with no KYC record has sent nothing: there is nothing to approve yet.
+    if ((kyc && kyc.status !== "approved") || (!kyc && user.role === "driver")) throw Object.assign(new Error("This person's KYC hasn't been approved. Review it on the KYC page."), { status: 409 });
+};
+
+/** A driver's registration is approved only after their KYC is approved, never before. */
+const assertDriverVerified = async (user, registrationStatus) => {
+    if (user.role !== "driver" || registrationStatus !== "approved" || user.registrationStatus === "approved") return;
+    const kyc = await DriverKyc.findOne({ userId: user._id }).select("status").lean();
+    if (!["submitted", "approved"].includes(kyc?.status)) throw Object.assign(new Error("This driver hasn't finished verification yet. They are approved automatically when they send it."), { status: 409 });
 };
 
 const updateUserAccount = async (req, res) => {
@@ -149,6 +157,7 @@ const updateUserAccount = async (req, res) => {
         if (!before) return res.status(404).json({ message: "User not found" });
         const updates = pickFields(req.body, editableUserFields);
         await assertKycReviewed(before, updates.kycLevel);
+        await assertDriverVerified(before, updates.registrationStatus);
         if (updates.email) updates.email = updates.email.toLowerCase();
         // A new number hasn't been paid from: it must prove itself again, unless staff verify it explicitly.
         // (The admin panel sends the whole form, so an unchanged isVerified is not an explicit choice.)
@@ -594,6 +603,8 @@ const reviewRegistration = async (req, res) => {
 
         const user = await User.findById(req.params.id);
         if (!user) return res.status(404).json({ message: "User not found" });
+        try { await assertDriverVerified(user, status); }
+        catch (error) { return res.status(error.status || 409).json({ message: error.message }); }
 
         user.registrationStatus = status;
         user.registrationRemarks = status === "approved" ? undefined : (remarks || rejectionReason);

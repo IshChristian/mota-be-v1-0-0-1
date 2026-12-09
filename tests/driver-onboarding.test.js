@@ -80,3 +80,58 @@ test("renewal: a private driver with no permit or inspection is not asked to ren
     const me = await call(driver, "get", "/api/kyc/me");
     assert.equal(me.body.renewal.due, false, JSON.stringify(me.body.renewal));
 });
+
+test("a new driver who sends verification is approved at once and can go online; staff still see it to review", async () => {
+    const driver = await newDriver();
+    await User.updateOne({ _id: driver.user._id }, { $set: { registrationPaid: true } });
+    await call(driver, "patch", "/api/kyc/me/draft", { ...step1, ...step2 });
+    const sent = await call(driver, "put", "/api/kyc/me", step3Private);
+    assert.equal(sent.status, 200, sent.body.message);
+    assert.equal(sent.body.approved, true);
+    const u = await User.findById(driver.user._id).lean();
+    assert.deepEqual([u.kycLevel, u.isActive, u.registrationStatus], ["full", true, "approved"]);
+    assert.equal((await DriverKyc.findOne({ userId: driver.user._id })).status, "submitted", "still waits for staff review");
+    const online = await call(driver, "put", "/api/driver/availability", { isOnline: true });
+    assert.equal(online.status, 200, online.body.message);
+
+    // Staff find a problem: the driver goes offline and can't come back until staff approve the fix.
+    const admin = await makePassenger({ role: "superadmin" });
+    const kyc = await DriverKyc.findOne({ userId: driver.user._id });
+    const review = await call(admin, "patch", `/api/admin/kyc/driver/${kyc._id}/review`, { status: "correction", remarks: "Insurance photo is blurry" });
+    assert.equal(review.status, 200, review.body.message);
+    const after = await User.findById(driver.user._id).lean();
+    assert.deepEqual([after.kycLevel, after.isOnline], ["basic", false]);
+    assert.equal((await call(driver, "put", "/api/driver/availability", { isOnline: true })).status, 403);
+    const fixed = await call(driver, "put", "/api/kyc/me", { insuranceDocument: "https://res.cloudinary.com/test/clear.jpg" });
+    assert.equal(fixed.status, 200, fixed.body.message);
+    assert.equal(fixed.body.approved, false, "a corrected KYC waits for staff");
+    assert.equal((await User.findById(driver.user._id).lean()).kycLevel, "basic");
+});
+
+test("a driver blocked by staff is not activated by sending verification", async () => {
+    const driver = await makePassenger({ role: "driver", isActive: false, registrationStatus: "pending", kycLevel: "basic", activationBlocked: true });
+    await call(driver, "put", "/api/kyc/me", { ...step1, ...step2, ...step3Private });
+    const u = await User.findById(driver.user._id).lean();
+    assert.equal(u.isActive, false);
+    assert.notEqual(u.kycLevel, "full");
+});
+
+test("staff can't approve a driver's registration before they send verification", async () => {
+    const admin = await makePassenger({ role: "superadmin" });
+    const driver = await newDriver();
+    const early = await call(admin, "put", `/api/admin/registrations/${driver.user._id}/status`, { status: "approved" });
+    assert.equal(early.status, 409, early.body.message);
+    assert.equal((await call(admin, "patch", `/api/admin/users/${driver.user._id}`, { registrationStatus: "approved", isActive: true })).status, 409);
+    assert.equal((await call(admin, "patch", `/api/admin/users/${driver.user._id}`, { kycLevel: "full" })).status, 409);
+    assert.equal((await User.findById(driver.user._id)).registrationStatus, "pending");
+});
+
+test("a driver approved too early and then turned off can still finish verification; a blocked one can't", async () => {
+    const driver = await makePassenger({ role: "driver", isActive: false, registrationStatus: "approved", kycLevel: "basic" });
+    assert.equal((await call(driver, "get", "/api/kyc/me")).status, 200);
+    assert.equal((await call(driver, "patch", "/api/kyc/me/draft", step1)).status, 200);
+    await User.updateOne({ _id: driver.user._id }, { $set: { activationBlocked: true } });
+    assert.equal((await call(driver, "get", "/api/kyc/me")).status, 403);
+    const suspended = await makePassenger({ role: "driver", isActive: false, registrationStatus: "approved", kycLevel: "full" });
+    assert.equal((await call(suspended, "get", "/api/kyc/me")).status, 403, "a verified driver who was turned off stays out");
+});

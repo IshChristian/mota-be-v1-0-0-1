@@ -83,9 +83,20 @@ async function submitMine(req, res) {
       { ...payload, status: "submitted", submittedAt: new Date(), fieldReviews: [], documentReviews: [], remarks: "", reviewedAt: null, reviewedBy: null },
       { upsert: true, returnDocument: "after", runValidators: true, setDefaultsOnInsert: true }
     );
-    await User.findByIdAndUpdate(req.user.id, { kycLevel: "basic" });
+    // Owner rule (2026-12-09): a driver who sends the full verification for the first time (or
+    // renews valid documents) is approved at once and can go online. Staff still review the KYC
+    // ("submitted" in the dashboard); correction or rejection takes the driver offline, and a
+    // resubmission after that waits for staff. Accounts blocked by staff are never activated here.
+    const autoApprove = driver && ["draft", "approved", undefined].includes(previous?.status) && !req.user.activationBlocked && !req.user.deletedAt;
+    if (autoApprove) {
+      const firstTime = req.user.registrationStatus !== "approved";
+      await User.findByIdAndUpdate(req.user.id, { kycLevel: "full", ...(firstTime ? { isActive: true, registrationStatus: "approved" } : {}) });
+    } else {
+      await User.findByIdAndUpdate(req.user.id, { kycLevel: "basic", ...(driver ? { isOnline: false } : {}) });
+    }
     await auditService.log({ actorId: req.user.id, actorRole: req.user.role, action: "kyc_submitted", targetType: driver ? "DriverKyc" : "PassengerKyc", targetId: record._id, ipAddress: req.ip, metadata: { kycType: driver ? "driver" : "passenger", renewal: Boolean(renewal?.due), renewedDocuments: renewal ? [...renewal.expired, ...renewal.expiringSoon].map((d) => d.documentField) : undefined } });
-    res.status(previous ? 200 : 201).json({ message: renewal?.due ? "Renewed documents sent for review. You can go online again once they are approved." : `${driver ? "Driver" : "Passenger"} KYC submitted for review`, data: record, renewal: Boolean(renewal?.due) });
+    const message = autoApprove ? "Verification sent. You can go online now; MOTA will still check your documents." : renewal?.due ? "Renewed documents sent for review. You can go online again once they are approved." : `${driver ? "Driver" : "Passenger"} KYC submitted for review`;
+    res.status(previous ? 200 : 201).json({ message, data: record, renewal: Boolean(renewal?.due), approved: Boolean(autoApprove) });
   } catch (error) {
     res.status(error.code === 11000 ? 409 : 400).json({ message: error.code === 11000 ? "KYC identity or vehicle information is already registered" : error.message });
   }
