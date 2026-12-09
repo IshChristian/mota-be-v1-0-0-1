@@ -329,6 +329,20 @@ function validateSetting(key, value) {
     }
     if (key === "fuel_voucher_min_tier" && !["Bronze", "Silver", "Gold", "Platinum"].includes(value)) return "Tier must be Bronze, Silver, Gold or Platinum.";
     if (["fuel_voucher_amount", "fuel_voucher_daily_limit", "ride_base_fare", "ride_per_km_rate", "ride_minimum_fare", "car_ride_base_fare", "car_ride_per_km_rate", "car_ride_minimum_fare", "parcel_surcharge"].includes(key) && (!Number.isFinite(Number(value)) || Number(value) < 0)) return `${key} must be a number of 0 or more.`;
+    if (key === "mobile_release") {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return "App version settings must be an object.";
+        const semver = /^\d+\.\d+\.\d+$/;
+        for (const field of ["version", "minVersion"]) if (value[field] && !semver.test(value[field])) return `${field === "version" ? "Latest version" : "Minimum version"} must look like 1.2.0.`;
+        if (value.minVersion && !value.version) return "Set the latest version too.";
+        const n = (v) => v.split(".").map(Number);
+        if (value.minVersion && value.version) {
+            const [a, b] = [n(value.minVersion), n(value.version)];
+            const firstDiff = a.findIndex((x, i) => x !== b[i]);
+            if (firstDiff >= 0 && a[firstDiff] > b[firstDiff]) return "Minimum version can't be newer than the latest version.";
+        }
+        for (const field of ["playStoreUrl", "appStoreUrl", "downloaderUrl", "websiteUrl"]) if (value[field] && !/^https:\/\/\S+$/.test(value[field])) return "Store links must start with https://";
+        if (value.message && String(value.message).length > 300) return "Keep the update message under 300 characters.";
+    }
     return null;
 }
 
