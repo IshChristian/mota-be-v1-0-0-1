@@ -5,13 +5,23 @@ const { protect: authMiddleware } = require("../middleware/authMiddleware");
 const roleMiddleware = require("../middleware/roleMiddleware");
 const SystemConfig = require("../models/SystemConfig");
 
-// Public release metadata contains only version and administrator-approved HTTPS destinations.
+// Public release metadata: versions, a short message and administrator-approved HTTPS store links.
+// "version" is the newest release (the app suggests updating); "minVersion" forces an update below it.
 router.get("/mobile-release", async (_req, res) => {
     try {
         const config = await SystemConfig.findOne({ key: "mobile_release" }).lean();
         const value = config?.value || {};
         const safeUrl = (url) => typeof url === "string" && /^https:\/\//i.test(url) ? url : null;
-        res.json({ version: typeof value.version === "string" ? value.version : null, downloaderUrl: safeUrl(value.downloaderUrl), websiteUrl: safeUrl(value.websiteUrl) });
+        const semver = (v) => typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v) ? v : null;
+        res.json({
+            version: semver(value.version),
+            minVersion: semver(value.minVersion),
+            message: typeof value.message === "string" ? value.message.slice(0, 300) : null,
+            playStoreUrl: safeUrl(value.playStoreUrl),
+            appStoreUrl: safeUrl(value.appStoreUrl),
+            downloaderUrl: safeUrl(value.downloaderUrl),
+            websiteUrl: safeUrl(value.websiteUrl),
+        });
     } catch (_error) {
         res.status(503).json({ message: "Release information is unavailable" });
     }
