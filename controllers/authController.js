@@ -113,7 +113,7 @@ const register = async (req, res) => {
                 newUser.registrationPaid = true;
                 newUser.registrationStatus = "pending";
                 await newUser.save();
-                paymentInfo = { message: "Registration is free. Account pending admin approval." };
+                paymentInfo = { message: "Registration is free. MOTA support will review your account." };
             }
         }
 
@@ -498,7 +498,7 @@ const payRegistration = async (req, res) => {
             user.registrationPaid = true;
             user.registrationStatus = "pending";
             await user.save();
-            return res.status(200).json({ message: "Registration is currently free. Account is now pending admin approval." });
+            return res.status(200).json({ message: "Registration is currently free. MOTA support will now review your account." });
         }
 
         // Promo code (drivers only): held now, used when the fee is paid. Paying again gives back

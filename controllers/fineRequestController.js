@@ -24,7 +24,7 @@ const createFineRequest = async (req, res) => {
         });
 
         res.status(201).json({
-            message: "Fine request submitted successfully. Waiting for admin approval.",
+            message: "Fine request submitted successfully. Waiting for MOTA support to approve it.",
             fineRequest,
         });
     } catch (error) {

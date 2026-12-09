@@ -297,7 +297,7 @@ const requestFinePayment = async (req, res) => {
         });
 
         res.status(201).json({
-            message: "Fine payment request submitted successfully for admin review.",
+            message: "Fine payment request submitted successfully. MOTA support will review it.",
             fine: newFine
         });
     } catch (error) {

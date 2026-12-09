@@ -42,8 +42,11 @@ const authenticate = (allowOnboarding = false, statusOnly = false) => async (req
     if (!allowOnboarding && !statusOnly && user.role === "driver" && (!user.registrationPaid || user.kycLevel !== "full")) {
       return res.status(403).json({message:!user.registrationPaid ? "Complete your registration fee to continue." : "Complete KYC verification to continue."});
     }
-    if (!user.isActive && !((statusOnly && !user.deletedAt) || (allowOnboarding || statusOnly) && user.role === "driver" && user.registrationStatus !== "approved" && !user.deletedAt)) {
-      return res.status(403).json({ message: "Account is deactivated. Contact admin." });
+    // Every driver account (not deleted) may open the onboarding routes, so a driver can always start
+    // verification. Sending it never switches on an account staff turned off (see kycController).
+    const stillOnboarding = user.role === "driver" && !user.deletedAt;
+    if (!user.isActive && !((statusOnly && !user.deletedAt) || (allowOnboarding || statusOnly) && stillOnboarding)) {
+      return res.status(403).json({ message: "This account is turned off. Contact MOTA support on 0733 700 075." });
     }
 
     req.user = user;

@@ -8,11 +8,15 @@ const driverKycSchema = new mongoose.Schema({
   selfie: { type: String, required: true, trim: true },
   drivingLicenseNumber: { type: String, required: true, trim: true },
   drivingLicenseDocument: { type: String, required: true, trim: true },
-  transportPermitNumber: { type: String, required: true, trim: true },
-  transportPermitDocument: { type: String, required: true, trim: true },
+  // Only "public" drivers (taxi car, moto taxi) must send a transport permit at sign-up.
+  // Private car owners may add one later. Records from before this field count as public.
+  driverCategory: { type: String, enum: ["private", "public"], default: "public" },
+  transportPermitNumber: { type: String, trim: true },
+  transportPermitDocument: { type: String, trim: true },
   insuranceDocument: { type: String, required: true, trim: true },
   vehicleRegistrationDocument: { type: String, required: true, trim: true },
-  technicalInspectionDocument: { type: String, required: true, trim: true },
+  // Added later from the driver's home screen or settings; not needed for approval.
+  technicalInspectionDocument: { type: String, trim: true },
   vocationalCardDocument: { type: String, trim: true },
   plateNumber: { type: String, required: true, trim: true },
   vehicleType: { type: String, enum: ["car", "moto"], required: true },
