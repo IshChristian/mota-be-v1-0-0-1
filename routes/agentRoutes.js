@@ -235,7 +235,7 @@ router.post("/drivers/:id/update-request", async (req, res) => {
         if (!Object.hasOwn(kinds, kind)) return res.status(400).json({ message: "Invalid assistance type" });
         const request = await SupportCase.create({ driverId: driver._id, createdBy: req.user.id, category: kind === "fee_help" ? "payment" : "other", subject: `Agent assistance: ${kinds[kind]}`, description, status: "open" });
         await auditService.log({ actorId: req.user.id, actorRole: req.user.role, action: "support_case_created", targetType: "SupportCase", targetId: request._id, ipAddress: req.ip, metadata: { driverId: String(driver._id), source: "agent_update_request" } });
-        res.status(201).json({ message: "Update request sent for administrator review", data: { id: request._id, status: request.status } });
+        res.status(201).json({ message: "Update request sent to MOTA support for review", data: { id: request._id, status: request.status } });
     } catch (error) { res.status(400).json({ message: error.message }); }
 });
 

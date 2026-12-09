@@ -52,7 +52,7 @@ const createFineRequest = async (driverId, data) => {
     if (driver && driver.phone) {
         await sendSMS(
             driver.phone,
-            `MOTA: Your fine request (ID: ${fineId}) for ${amount} RWF has been submitted. Waiting for admin approval.`,
+            `MOTA: Your fine request (ID: ${fineId}) for ${amount} RWF has been submitted. Waiting for MOTA support to approve it.`,
             "fine_request_submitted"
         );
     }

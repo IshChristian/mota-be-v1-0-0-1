@@ -46,7 +46,7 @@ const authenticate = (allowOnboarding = false, statusOnly = false) => async (req
     // verification. Sending it never switches on an account staff turned off (see kycController).
     const stillOnboarding = user.role === "driver" && !user.deletedAt;
     if (!user.isActive && !((statusOnly && !user.deletedAt) || (allowOnboarding || statusOnly) && stillOnboarding)) {
-      return res.status(403).json({ message: "Account is deactivated. Contact admin." });
+      return res.status(403).json({ message: "This account is turned off. Contact MOTA support on 0733 700 075." });
     }
 
     req.user = user;

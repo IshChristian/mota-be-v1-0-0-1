@@ -12,7 +12,7 @@ beforeEach(clearDb);
 const doc = "https://res.cloudinary.com/test/doc.jpg";
 const future = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 const newDriver = async () => {
-    const who = await makePassenger({ role: "driver", isActive: false, registrationStatus: "pending", kycLevel: "basic" });
+    const who = await makePassenger({ role: "driver", isVerified: false, isActive: false, registrationStatus: "pending", kycLevel: "basic" }); // a brand-new sign-up: phone not proven yet
     return who;
 };
 const call = (who, method, path, body) => request(app)[method](path).set(who.auth).send(body);
