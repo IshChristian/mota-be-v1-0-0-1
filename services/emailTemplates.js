@@ -3,7 +3,9 @@
  * Every text can be edited before sending. {{firstName}} and {{storeUrl}} are filled per user.
  */
 const PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.tiangroupinnovation.mota";
-const WEBSITE_URL = "https://mota.africa";
+const { brandedEmail, paragraphs, button, WEB_URL } = require("./emailLayout");
+const WEBSITE_URL = WEB_URL;
+const HOMEMOVE_URL = "https://mota.africa/move/";
 const SUPPORT_PHONE = "0733 700 075";
 const SUPPORT_WHATSAPP = "0791 364 641";
 
@@ -20,7 +22,7 @@ const TEMPLATES = [
         subject: "A new MOTA update is on its way",
         heading: "Something new is coming",
         body: "Hi {{firstName}},\n\nWe're getting a new version of MOTA ready for you, with faster booking, clearer prices and many small fixes.\n\nWhen it's out, the app will remind you to update. Nothing to do for now; keep riding as usual.",
-        ctaLabel: "Visit mota.africa", ctaUrl: WEBSITE_URL,
+        ctaLabel: "Open MOTA", ctaUrl: WEBSITE_URL,
     },
     {
         id: "update_available", name: "Update now", icon: "download", audience: "Everyone",
@@ -48,7 +50,7 @@ const TEMPLATES = [
         subject: "New in MOTA: house moving made simple",
         heading: "Moving house? MOTA can help",
         body: "Hi {{firstName}},\n\nMOTA HomeMove brings a truck and a careful team to your door. Tell us where you're moving, we visit to see your things, and you get one clear price.\n\nOpen the app and choose HomeMove to start.",
-        ctaLabel: "Plan a move", ctaUrl: `${WEBSITE_URL}/move/`,
+        ctaLabel: "Plan a move", ctaUrl: HOMEMOVE_URL,
     },
     {
         id: "promo_offer", name: "Special offer", icon: "gift", audience: "Passengers",
@@ -91,7 +93,6 @@ const TEMPLATES = [
     },
 ];
 
-const escapeHtml = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fill = (text, values) => String(text ?? "").replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, key) => values[key] ?? "");
 const safeUrl = (url) => (/^https:\/\/[^\s"'<>]+$/i.test(url) ? url : "");
 
@@ -102,18 +103,9 @@ function renderEmail(template, values) {
     const body = fill(template.body, values).trim();
     const ctaLabel = fill(template.ctaLabel, values).trim();
     const ctaUrl = safeUrl(fill(template.ctaUrl, values).trim());
-    const paragraphs = body.split(/\n{2,}/).map((p) => `<p style="margin:0 0 16px;font-size:15px;line-height:1.65;color:#334155">${escapeHtml(p).replace(/\n/g, "<br>")}</p>`).join("");
-    const button = ctaLabel && ctaUrl
-        ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 4px"><tr><td style="border-radius:12px;background:#c8f04b"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:14px 26px;font-size:15px;font-weight:700;color:#081019;text-decoration:none">${escapeHtml(ctaLabel)}</a></td></tr></table>`
-        : "";
-    const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#eef2f6;font-family:Segoe UI,Helvetica,Arial,sans-serif">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f6;padding:28px 12px"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:18px;overflow:hidden">
-<tr><td style="background:#081019;padding:22px 28px"><span style="font-size:22px;font-weight:800;letter-spacing:2px;color:#c8f04b">MOTA</span><span style="font-size:12px;color:#94a3b8;padding-left:10px">Move with MOTA</span></td></tr>
-<tr><td style="padding:30px 28px 10px">${heading ? `<h1 style="margin:0 0 18px;font-size:22px;line-height:1.3;color:#081019">${escapeHtml(heading)}</h1>` : ""}${paragraphs}${button}</td></tr>
-<tr><td style="padding:18px 28px 26px;border-top:1px solid #e2e8f0;font-size:12px;line-height:1.6;color:#64748b">Need help? Call MOTA support on ${SUPPORT_PHONE} or WhatsApp ${SUPPORT_WHATSAPP}.<br>Tian Group Innovation Ltd · Kigali, Rwanda · <a href="${WEBSITE_URL}" style="color:#64748b">mota.africa</a></td></tr>
-</table></td></tr></table></body></html>`;
-    const text = [heading, body, ctaLabel && ctaUrl ? `${ctaLabel}: ${ctaUrl}` : "", `Need help? Call MOTA support on ${SUPPORT_PHONE}.`].filter(Boolean).join("\n\n");
+    const preview = body.replace(/^Hi [^,\n]*,\s*/i, "").split("\n")[0].slice(0, 140);
+    const html = brandedEmail({ heading, preheader: preview, bodyHtml: paragraphs(body) + (ctaLabel && ctaUrl ? button(ctaLabel, ctaUrl) : "") });
+    const text = [heading, body, ctaLabel && ctaUrl ? `${ctaLabel}: ${ctaUrl}` : "", `Need help? Call MOTA support on ${SUPPORT_PHONE} or WhatsApp ${SUPPORT_WHATSAPP}.`, "The MOTA team · Tian Group Innovation Ltd, Kigali"].filter(Boolean).join("\n\n");
     return { subject, html, text };
 }
 

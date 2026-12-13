@@ -5,6 +5,7 @@ const speakeasy = require("speakeasy");
 const qrcode = require("qrcode");
 const User = require("../models/User");
 const { sendEmail } = require("../services/notificationService");
+const { brandedEmail, paragraphs, button, codeBox } = require("./emailLayout");
 
 const generateToken = (user, sessionId) => {
     return jwt.sign(
@@ -17,15 +18,15 @@ const generateToken = (user, sessionId) => {
 const sendVerificationEmail = async (user, otp) => {
     if (!user.email) return false;
 
-    const html = `
-        <h2>Welcome to MOTA</h2>
-        <p>Hi ${user.firstName},</p>
-        <p>Thank you for registering. Please use the following 6-digit code to verify your email address:</p>
-        <h3 style="font-size: 24px; letter-spacing: 2px; padding: 10px; background: #f0f0f0; display: inline-block;">${otp}</h3>
-        <p>This code will expire in 5 minutes.</p>
-    `;
-
-    return await sendEmail(user.email, "Verify Your MOTA Account", "Verify your email", html);
+    const html = brandedEmail({
+        eyebrow: "Verify your email",
+        heading: `Welcome to MOTA, ${user.firstName || "there"}`,
+        preheader: `Your MOTA code is ${otp}. It expires in 5 minutes.`,
+        bodyHtml: paragraphs(`Thank you for joining MOTA. To finish setting up your account, enter this 6-digit code in the app:`)
+            + codeBox(otp, "This code expires in 5 minutes and can be used once.")
+            + paragraphs(`Once your email is verified you can book rides, pay with mobile money and get your receipts by email.\n\nDidn't create a MOTA account? You can ignore this email; nobody can use your address without this code.`),
+    });
+    return await sendEmail(user.email, "Your MOTA verification code", `Your MOTA verification code is ${otp}. It expires in 5 minutes.`, html);
 };
 
 const sendPasswordResetEmail = async (user) => {
@@ -37,13 +38,15 @@ const sendPasswordResetEmail = async (user) => {
     await user.save();
     const resetUrl = `${process.env.MOBILE_DEEP_LINK || "mota://reset-password"}?token=${token}`;
 
-    const html = `
-        <h2>Reset Password</h2>
-        <p>Click the link below to reset your MOTA password:</p>
-        <a href="${resetUrl}">Reset Password</a>
-    `;
-
-    return await sendEmail(user.email, "Reset Password - MOTA", "Reset your password", html);
+    const html = brandedEmail({
+        eyebrow: "Account security",
+        heading: "Reset your MOTA password",
+        preheader: "Use this link within 30 minutes to choose a new password.",
+        bodyHtml: paragraphs(`Hi ${user.firstName || "there"},\n\nWe received a request to reset the password of your MOTA account. Tap the button below on your phone to choose a new one.`)
+            + button("Reset password", resetUrl)
+            + paragraphs(`This link works once and expires in 30 minutes.\n\nDidn't ask for this? Ignore this email: your password stays the same. If you keep getting these emails, contact MOTA support.`),
+    });
+    return await sendEmail(user.email, "Reset your MOTA password", `Reset your MOTA password (valid 30 minutes): ${resetUrl}`, html);
 };
 
 const setup2FA = async (userId) => {
