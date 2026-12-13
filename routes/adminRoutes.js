@@ -430,6 +430,13 @@ router.get("/email/status", authorize("notification:send"), async (_req, res) =>
     try { res.json({ data: await require("../services/emailService").checkEmail() }); }
     catch (error) { res.status(500).json({ message: error.message }); }
 });
+// Email delivery: ready-made templates sent to one or many users.
+const emailDelivery = require("../controllers/emailDeliveryController");
+router.get("/email/templates", authorize("notification:send"), emailDelivery.templates);
+router.get("/email/recipients", authorize("notification:send"), emailDelivery.recipients);
+router.get("/email/campaigns", authorize("notification:send"), emailDelivery.history);
+router.post("/email/preview", authorize("notification:send"), emailDelivery.preview);
+router.post("/email/send", authorize("notification:send"), emailDelivery.send);
 router.post("/drivers/:id/sms", authorize("notification:send"), adminController.smsDriver);
 router.post("/support-cases/:id/contact", authorize("call_log:create"), adminController.logSupportContact);
 router.post("/support-cases/:id/notify-passenger", authorize("notification:send"), adminController.notifySupportPassenger);
