@@ -427,7 +427,7 @@ router.delete("/support-cases/:id", authorize("support:update"), adminController
 router.get("/support-operations", authorize("support:view"), adminController.getSupportOperations);
 // Which email routes the running server can reach (sends nothing, shows no credentials).
 router.get("/email/status", authorize("notification:send"), async (_req, res) => {
-    try { res.json({ data: await require("../services/emailService").checkEmail() }); }
+    try { res.json({ data: await require("../services/emailService").emailStatus() }); }
     catch (error) { res.status(500).json({ message: error.message }); }
 });
 // Email delivery: ready-made templates sent to one or many users.
