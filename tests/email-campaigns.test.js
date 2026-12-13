@@ -80,6 +80,7 @@ test("if no email goes out the admin is told plainly", async () => {
     const res = await request(app).post("/api/admin/email/send").set(as(boss)).send({ templateId: "welcome", testEmail: "me@example.com" });
     assert.equal(res.status, 502);
     assert.match(res.body.message, /could not be sent/);
+    assert.match(res.body.message, /Connection box|cannot|refused|did not/);
 });
 
 test("app version settings: validated on save and served to the app", async () => {

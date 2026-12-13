@@ -2,7 +2,8 @@ const User = require("../models/User");
 const EmailCampaign = require("../models/EmailCampaign");
 const SystemConfig = require("../models/SystemConfig");
 const AuditLog = require("../models/AuditLog");
-const { sendEmail } = require("../services/emailService");
+const emailService = require("../services/emailService");
+const { sendEmail } = emailService;
 const { TEMPLATES, renderEmail, PLAY_STORE_URL } = require("../services/emailTemplates");
 
 const MAX_RECIPIENTS = 2000; // Gmail sends about 2,000 a day from a Workspace account.
@@ -121,7 +122,10 @@ exports.send = async (req, res) => {
 
         if (users.length <= INLINE_LIMIT) {
             const result = await deliver(campaign, template, users, url);
-            if (!result.sent) return res.status(502).json({ message: "The email could not be sent. Check email delivery in Settings and try again.", data: { ...campaign.toObject(), ...result } });
+            if (!result.sent) {
+                const reason = emailService.lastEmailFailure?.() || "";
+                return res.status(502).json({ message: `The email could not be sent.${reason ? ` ${reason}` : " Check the Connection box at the top of this page."}`, data: { ...campaign.toObject(), ...result, reason } });
+            }
             return res.json({ message: result.failed ? `Sent to ${result.sent}; ${result.failed} could not be reached.` : `Sent to ${result.sent} ${result.sent === 1 ? "person" : "people"}.`, data: { ...campaign.toObject(), ...result } });
         }
         deliver(campaign, template, users, url).catch((err) => {

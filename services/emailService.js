@@ -126,8 +126,40 @@ const routes = () => {
  * `to` may list several addresses separated by commas. `options.attachments` is
  * [{ filename, content: Buffer }].
  */
+const GMAIL_SETUP = "Set up Gmail over HTTPS: run scripts/gmailAuth.js on a laptop, put GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET and GMAIL_REFRESH_TOKEN on Render, and restart the service.";
+
+/**
+ * Turns the errors of the routes that were tried into one plain sentence for staff.
+ * `errors` is [{ route, code, message }].
+ */
+const explainEmailProblem = (errors) => {
+    if (!errors.length) return "";
+    const gmail = errors.find((e) => e.route === "gmail https");
+    if (gmail) return `Gmail did not accept the email: ${gmail.message}`;
+    const brevo = errors.find((e) => e.route.startsWith("brevo"));
+    const smtp = errors.filter((e) => e.route.startsWith("smtp"));
+    if (smtp.length && smtp.every((e) => UNREACHABLE.has(e.code) || /timeout|timed out/i.test(e.message))) {
+        return `This server cannot reach the email server (${host()}). Hosts like Render's free plan block the email ports 25, 465 and 587.${brevo ? ` Brevo also failed: ${brevo.message}.` : ""} ${GMAIL_SETUP}`;
+    }
+    const auth = smtp.find((e) => e.code === "EAUTH");
+    if (auth) return `The email server refused the sign-in for ${process.env.SMTP_USER || "SMTP_USER"}. For Gmail, SMTP_PASS must be an app password (Google Account > Security > App passwords).`;
+    const first = errors[0];
+    return `${first.route}: ${[first.code, first.message].filter(Boolean).join(" ")}`;
+};
+
+let lastFailure = "";
+/** Why the most recent email that could not be sent failed (empty if none failed yet). */
+const lastEmailFailure = () => lastFailure;
+
+/**
+ * Never throws: returns false when the email was not sent.
+ * `to` may list several addresses separated by commas. `options.attachments` is
+ * [{ filename, content: Buffer }].
+ */
 const sendEmail = async (to, subject, text, html, options = {}) => {
     const attachments = options.attachments?.length ? options.attachments : undefined;
+    const errors = [];
+    const fail = () => { lastFailure = explainEmailProblem(errors); return false; };
     for (const route of routes()) {
         const transport = route.create();
         try {
@@ -136,10 +168,11 @@ const sendEmail = async (to, subject, text, html, options = {}) => {
             return true;
         } catch (error) {
             console.error(`Email not sent over ${route.name}:`, error.code || "", error.message);
-            if (!/https$/.test(route.name) && !UNREACHABLE.has(error.code)) return false;
+            errors.push({ route: route.name, code: error.code || "", message: error.message || String(error) });
+            if (!/https$/.test(route.name) && !UNREACHABLE.has(error.code)) return fail();
         } finally { transport.close(); }
     }
-    return false;
+    return fail();
 };
 
 /** Which routes this server can use, without sending anything. Never includes credentials. */
@@ -156,8 +189,16 @@ const checkEmail = async () => Promise.all(routes().map(async (route) => {
     }
     const transport = route.create();
     try { await transport.verify(); return { route: route.name, ok: true }; }
-    catch (error) { return { route: route.name, ok: false, error: [error.code, error.message].filter(Boolean).join(": ") }; }
+    catch (error) { return { route: route.name, ok: false, code: error.code || "", error: [error.code, error.message].filter(Boolean).join(": ") }; }
     finally { transport.close(); }
 }));
 
-module.exports = { sendEmail, checkEmail };
+/** checkEmail() plus one plain sentence on what to do when no route works. */
+const emailStatus = async () => {
+    const routes = await checkEmail();
+    const working = routes.find((r) => r.ok);
+    const advice = working ? "" : explainEmailProblem(routes.map((r) => ({ route: r.route, code: r.code || "", message: String(r.error || "").replace(/^[A-Z]+: /, "") })));
+    return { ok: Boolean(working), route: working?.route || null, gmailHttps: gmailApiReady(), routes, advice };
+};
+
+module.exports = { sendEmail, checkEmail, emailStatus, explainEmailProblem, lastEmailFailure };
