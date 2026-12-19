@@ -3,6 +3,7 @@ const EmailCampaign = require("../models/EmailCampaign");
 const SystemConfig = require("../models/SystemConfig");
 const AuditLog = require("../models/AuditLog");
 const emailService = require("../services/emailService");
+const { forBrowser } = require("../services/emailLayout");
 const { sendEmail } = emailService;
 const { TEMPLATES, renderEmail, PLAY_STORE_URL } = require("../services/emailTemplates");
 
@@ -83,7 +84,8 @@ exports.recipients = async (req, res) => {
 exports.preview = async (req, res) => {
     const { template, error } = composeTemplate(req.body || {});
     if (error) return res.status(400).json({ message: error });
-    res.json({ data: renderEmail(template, valuesFor({ firstName: req.user.firstName || "Aline", lastName: req.user.lastName }, await storeUrl())) });
+    const email = renderEmail(template, valuesFor({ firstName: req.user.firstName || "Aline", lastName: req.user.lastName }, await storeUrl()));
+    res.json({ data: { ...email, html: forBrowser(email.html) } });
 };
 
 exports.send = async (req, res) => {

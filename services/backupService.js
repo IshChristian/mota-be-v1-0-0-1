@@ -220,7 +220,7 @@ const runBackup = async ({ trigger = "schedule", now = new Date() } = {}) => {
             const fileName = parts.length > 1 ? `mota-backup-${key}.part${i + 1}of${parts.length}.enc` : `mota-backup-${key}.enc`;
             const { text, html } = emailBody({ key, summary, counts, documents, size: file.length, part: i + 1, parts: parts.length, fileName });
             const subject = `MOTA daily backup ${key}${parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : ""}`;
-            const sent = await sendEmail(to.join(","), subject, text, html, { attachments: [{ filename: fileName, content: parts[i] }] });
+            const sent = await sendEmail(to.join(","), subject, text, html, { attachments: [{ filename: fileName, content: parts[i] }], layout: false });
             if (!sent) throw new Error(`The email${parts.length > 1 ? ` for part ${i + 1}` : ""} could not be sent. Check the server's email settings.`);
         }
         return await finish({ status: "sent", collections: Object.keys(counts).length, documents, sizeBytes: file.length, parts: parts.length, recipients: to.length });

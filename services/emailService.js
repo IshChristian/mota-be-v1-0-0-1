@@ -5,6 +5,7 @@
 // 2. Brevo's HTTPS API, only if BREVO_API_KEY is set (optional; leave it unset to not use Brevo).
 // 3. The configured SMTP port, then the provider's other port.
 const nodemailer = require("nodemailer");
+const { wrapFragment, brandAttachments } = require("./emailLayout");
 
 const ALTERNATE_PORTS = [
     [/(^|\.)gmail\.com$/i, [587, 465]],
@@ -157,7 +158,11 @@ const lastEmailFailure = () => lastFailure;
  * [{ filename, content: Buffer }].
  */
 const sendEmail = async (to, subject, text, html, options = {}) => {
-    const attachments = options.attachments?.length ? options.attachments : undefined;
+    // Every email to people gets MOTA's branded layout; full documents (daily report) and
+    // emails sent with { layout: false } (backups) are sent as they are.
+    if (html && options.layout !== false && !/<html|<body/i.test(html)) html = wrapFragment(html, subject);
+    const files = [...(options.attachments || []), ...brandAttachments(html)];
+    const attachments = files.length ? files : undefined;
     const errors = [];
     const fail = () => { lastFailure = explainEmailProblem(errors); return false; };
     for (const route of routes()) {
