@@ -32,14 +32,14 @@ const estimateFare = async (req, res) => {
 const requestRide = async (req, res) => {
     try {
         const passengerId = req.user.id;
-        const { pickup, destination, offeredFare, backupDrivers, passengers, paymentMethod, scheduledDate, scheduledTime, vehicleType, rideType, parcel } = req.body;
+        const { pickup, destination, offeredFare, backupDrivers, passengers, paymentMethod, scheduledDate, scheduledTime, vehicleType, rideType, parcel, driverId } = req.body;
 
         if (!pickup || !destination || !offeredFare) {
             return res.status(400).json({ status: "error", message: "pickup, destination, and offeredFare are required." });
         }
 
         const result = await rideEngineService.requestRide(
-            passengerId, pickup, destination, offeredFare, backupDrivers || 3, passengers || 1, paymentMethod || "cash", scheduledDate, scheduledTime, { vehicleType, rideType, parcel }
+            passengerId, pickup, destination, offeredFare, backupDrivers || 3, passengers || 1, paymentMethod || "cash", scheduledDate, scheduledTime, { vehicleType, rideType, parcel, requestedDriverId: driverId }
         );
 
         // Required JSON response by specs
@@ -51,6 +51,7 @@ const requestRide = async (req, res) => {
                 rideStatus: result.ride.rideStatus,
                 scheduledAt: result.ride.scheduledAt,
                 requiresSupport: result.requiresSupport === true,
+                requestedDriver: result.ride.requestedDriver === true,
                 notifiedDrivers: result.nearbyDrivers?.length || 0
             }
         });
@@ -60,7 +61,7 @@ const requestRide = async (req, res) => {
             const active = await Ride.findOne({ passengerId: req.user.id, rideStatus: { $in: ["requested", "searching", ...rideEngineService.DRIVER_ACTIVE] } }).select("_id rideStatus");
             return res.status(409).json({ status: "error", message: error.message, rideId: active?._id, rideStatus: active?.rideStatus });
         }
-        const status = error.code === "INSUFFICIENT_WALLET_BALANCE" ? 402 : 400;
+        const status = error.code === "INSUFFICIENT_WALLET_BALANCE" ? 402 : error.status === 404 ? 404 : 400;
         res.status(status).json({ status: "error", message: error.message, ...(error.code ? { code: error.code } : {}) });
     }
 };
@@ -108,6 +109,30 @@ const confirmStop = async (req, res) => {
 const claimFare = async (req, res) => {
     try { res.status(200).json({ data: await rideEngineService.claimFare(req.user.id, req.params.id) }); }
     catch (error) { res.status(409).json({ message: error.message }); }
+};
+
+/** POST /api/rides/:id/finish — the driver ends a trip the passenger never confirmed. */
+const driverFinishTrip = async (req, res) => {
+    try { res.status(200).json({ data: await rideEngineService.driverFinishTrip(req.user.id, req.params.id) }); }
+    catch (error) { res.status(error.status || 409).json({ message: error.message, ...(error.code ? { code: error.code } : {}), ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) }); }
+};
+
+/** POST /api/rides/:id/collect-cash — payment failed or never came; the driver took cash. */
+const collectCashInstead = async (req, res) => {
+    try { res.status(200).json({ data: await rideEngineService.collectCashInstead(req.user.id, req.params.id) }); }
+    catch (error) { res.status(error.status || 409).json({ message: error.message, ...(error.code ? { code: error.code } : {}), ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) }); }
+};
+
+/** GET /api/rides/drivers/search?q= — a passenger finds a driver they know to book them. */
+const searchDrivers = async (req, res) => {
+    try {
+        const q = String(req.query.q || "");
+        if (q.trim().length < 3) return res.status(200).json({ data: [], hint: "too_short" });
+        const { results, hint } = await require("../services/driverSearchService").searchDrivers(q);
+        res.status(200).json({ data: results, ...(hint ? { hint } : {}) });
+    } catch (error) {
+        res.status(500).json({ message: "Search is not available right now." });
+    }
 };
 
 const requestRidePayment = async (req, res) => {
@@ -191,11 +216,11 @@ const completeRide = async (req, res) => {
  */
 const cancelRide = async (req, res) => {
     try {
-        const { reason } = req.body;
-        const ride = await rideEngineService.cancelRide(req.user.id, req.params.id, reason);
+        const { reason, code } = req.body || {};
+        const ride = await rideEngineService.cancelRide(req.user.id, req.params.id, reason, code);
         res.status(200).json({ message: "Ride cancelled.", ride });
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        res.status(400).json({ message: error.message, ...(error.code ? { code: error.code } : {}), ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) });
     }
 };
 
@@ -406,5 +431,8 @@ module.exports = {
     getRideById,
     setAvailability,
     getActiveRide,
+    driverFinishTrip,
+    collectCashInstead,
+    searchDrivers,
     updateLocation,
 };

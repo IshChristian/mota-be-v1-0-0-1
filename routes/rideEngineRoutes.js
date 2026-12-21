@@ -116,6 +116,10 @@ router.post("/request", ctrl.requestRide);
 router.get("/my-rides", ctrl.getMyRides);
 router.get("/active", ctrl.getPassengerActiveRide);
 router.get("/driver/requests", ctrl.getDriverRequests);
+// Passengers look up a driver they know by name, plate or full phone number.
+const { rateLimit } = require("express-rate-limit");
+const { userKey, ipKey } = require("../middleware/rateLimitKeys");
+router.get("/drivers/search", rateLimit({ windowMs: 10 * 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false, keyGenerator: (req) => userKey(req) || ipKey(req) }), ctrl.searchDrivers);
 
 /**
  * @swagger
@@ -218,6 +222,8 @@ router.post("/:id/confirm-start", ctrl.confirmStart);
 router.post("/:id/request-stop", ctrl.requestStop);
 router.post("/:id/confirm-stop", ctrl.confirmStop);
 router.post("/:id/claim-fare", ctrl.claimFare);
+router.post("/:id/finish", ctrl.driverFinishTrip);
+router.post("/:id/collect-cash", ctrl.collectCashInstead);
 router.post("/:id/pay", financialWriteGuard, ctrl.requestRidePayment);
 
 /**
