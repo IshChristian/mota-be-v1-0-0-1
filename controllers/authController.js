@@ -1,4 +1,5 @@
 const { notifyNewSignup } = require("../services/signupAlertService");
+const { cleanNationalId: cleanNationalIdNumber, isValidNationalId, NATIONAL_ID_MESSAGE } = require("../utils/nationalId");
 const referralService = require('../services/referralService');
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
@@ -25,11 +26,15 @@ const register = async (req, res) => {
             return res.status(400).json({ message: "Choose passenger or driver." });
         }
         const cleanPhone = phone?.trim() || null;
-        const cleanNationalId = nationalId?.trim() || null;
+        const cleanNationalId = cleanNationalIdNumber(nationalId);
         const cleanEmail = email?.trim() || null;
-        // Passengers sign up with name, phone and password only. They confirm an email and submit
-        // their ID when they first request a ride (VERIFY_TO_RIDE). Drivers still give their ID here.
+        // Passengers sign up with name, phone and password (the app also asks email and ID number).
+        // They must have a confirmed email and an ID number by their first booking (VERIFY_TO_RIDE).
+        // Drivers still give their ID here.
         const isPassenger = (role || "client") === "client";
+        if (isPassenger && cleanNationalId && !isValidNationalId(cleanNationalId)) {
+            return res.status(400).json({ message: NATIONAL_ID_MESSAGE, field: "nationalId" });
+        }
 
         if (!firstName || !lastName || !cleanPhone || (!isPassenger && !cleanNationalId)) {
             return res.status(400).json({ message: isPassenger ? "firstName, lastName and phone are required" : "firstName, lastName, phone, and nationalId are required" });
@@ -229,7 +234,7 @@ const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 const googleSignIn = async (req, res) => {
     try {
-        const { idToken, role, phone, firstName, lastName, referralCode } = req.body || {};
+        const { idToken, role, phone, firstName, lastName, referralCode, nationalId } = req.body || {};
         const google = await require("../services/googleIdToken").verifyGoogleIdToken(idToken);
         if (!google.email || !google.emailVerified) return res.status(400).json({ message: "Your Google account has no confirmed email." });
 
@@ -257,6 +262,12 @@ const googleSignIn = async (req, res) => {
         if (await User.exists({ phone: cleanPhone })) {
             return res.status(400).json({ message: "This phone number already has a MOTA account. Sign in with your phone and password.", conflict: "phone", value: cleanPhone });
         }
+        // Passengers give their ID number on the same screen as the phone (no ID photos).
+        const idNumber = cleanNationalIdNumber(nationalId);
+        if (idNumber) {
+            if (!isValidNationalId(idNumber)) return res.status(400).json({ message: NATIONAL_ID_MESSAGE, field: "nationalId" });
+            if (await User.exists({ nationalId: idNumber })) return res.status(400).json({ message: "This ID number already has a MOTA account. Sign in, or call 0733 700 075 for help.", conflict: "national ID", field: "nationalId" });
+        }
 
         const referral = await referralService.resolveReferral(referralCode, newRole);
         const created = await User.create({
@@ -266,6 +277,7 @@ const googleSignIn = async (req, res) => {
             email: google.email,
             isEmailVerified: true,
             googleId: google.sub,
+            nationalId: idNumber || undefined,
             avatarUrl: google.picture || undefined,
             role: newRole,
             referralCode: `MOTA-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,

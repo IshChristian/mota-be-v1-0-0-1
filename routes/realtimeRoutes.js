@@ -1,4 +1,5 @@
 const express = require("express");
+const { guestOrUser } = require("../middleware/guestAccess");
 const router = express.Router();
 const sseService = require("../services/sseService");
 const { protect: authMiddleware } = require("../middleware/authMiddleware");
@@ -52,7 +53,7 @@ router.post("/location", authMiddleware, async (req, res) => {
     }
 });
 
-router.get("/nearby-drivers", authMiddleware, async (req, res) => {
+router.get("/nearby-drivers", guestOrUser, async (req, res) => {
     try {
         const lat = Number(req.query.lat);
         const lng = Number(req.query.lng);
@@ -61,7 +62,7 @@ router.get("/nearby-drivers", authMiddleware, async (req, res) => {
             return res.status(400).json({ message: "Valid lat and lng query parameters are required." });
         }
         const vehicleType = req.query.vehicleType ? rideEngineService.normalizeVehicleType(req.query.vehicleType) : undefined;
-        const drivers = await rideEngineService.findNearbyDrivers(lat, lng, radius, 25, { vehicleType, exclude: [req.user.id] });
+        const drivers = await rideEngineService.findNearbyDrivers(lat, lng, radius, 25, { vehicleType, exclude: req.user ? [req.user.id] : [] });
         // Positions are rounded (~11 m) so drivers can be seen moving; names and contacts are never sent.
         // Vehicle type only, so the map can draw a car or a moto.
         const kyc = drivers.length ? await DriverKyc.find({ userId: { $in: drivers.map((d) => d._id) }, status: "approved" }).select("userId vehicleType").lean() : [];
@@ -81,7 +82,7 @@ router.get("/nearby-drivers", authMiddleware, async (req, res) => {
 
 // What a passenger sees on tapping a vehicle on the map: the vehicle and its rating, never the
 // driver's name, phone, photo or plate. Only for drivers online right now.
-router.get("/nearby-drivers/:id/vehicle", authMiddleware, async (req, res) => {
+router.get("/nearby-drivers/:id/vehicle", guestOrUser, async (req, res) => {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: "Vehicle not found." });
         const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000);

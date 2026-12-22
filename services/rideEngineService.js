@@ -148,16 +148,17 @@ const estimateOptions = async (pickup, destination, rideType = "ride") => Promis
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Passengers confirm their email and submit their ID before booking (staff review the ID
- * afterwards). Throws 403 VERIFY_TO_RIDE with the steps still missing.
+ * Passengers confirm their email and give their national ID number before booking. No ID photos:
+ * the number is enough. Passengers who sent ID photos before this change still count as done.
+ * Throws 403 VERIFY_TO_RIDE with the steps still missing.
  */
 const assertPassengerVerified = async (passengerId) => {
-    const user = await User.findById(passengerId).select("role isEmailVerified");
+    const user = await User.findById(passengerId).select("role isEmailVerified nationalId");
     if (!user || !["client", "passenger"].includes(user.role)) return;
-    const idSubmitted = await require("../models/PassengerKyc").exists({ userId: passengerId, status: { $in: ["submitted", "approved", "correction"] } });
-    const needs = { email: user.isEmailVerified !== true, identity: !idSubmitted };
+    const hasId = Boolean(user.nationalId) || Boolean(await require("../models/PassengerKyc").exists({ userId: passengerId, status: { $in: ["submitted", "approved", "correction"] } }));
+    const needs = { email: user.isEmailVerified !== true, identity: !hasId };
     if (needs.email || needs.identity) {
-        throw Object.assign(new Error("Confirm your email and submit your ID before booking a ride."), { status: 403, code: "VERIFY_TO_RIDE", needs });
+        throw Object.assign(new Error("Confirm your email and add your national ID number before booking a ride."), { status: 403, code: "VERIFY_TO_RIDE", needs });
     }
 };
 
