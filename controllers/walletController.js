@@ -153,6 +153,8 @@ const requestCashOut = async (req, res) => {
         const payoutPhone = toRwandaPhone(phone);
         if (!payoutPhone) return res.status(400).json({ message: "Enter a valid Rwanda phone number." });
 
+        // Commission owed from cash rides is MOTA's money: pay it before anything leaves the wallet.
+        await walletService.settleOwedCommissionQuietly(driverId);
         const result = await withdrawalService.requestWithdrawal({
             driverId: driverId.toString(),
             amount,

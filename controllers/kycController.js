@@ -256,6 +256,28 @@ async function adminUpdateFields(req, res) {
   }
 }
 
+/** In-app, push and SMS message about a KYC decision. */
+async function notifyReviewed(user, type, status, remarks) {
+  if (!user) return;
+  const notificationService = require("../services/notificationService");
+  const { sendSMS } = require("../services/smsService");
+  const ready = type === "driver" && user.registrationPaid && user.isActive;
+  const text = status === "approved"
+    ? (type === "driver"
+      ? (ready ? "MOTA approved your documents. Open the app and slide Go online to start getting rides." : "MOTA approved your documents. Open the app to finish the last step and start getting rides.")
+      : "MOTA verified your identity. You can book rides now.")
+    : status === "correction"
+      ? `MOTA needs a correction on your documents: ${String(remarks || "").slice(0, 120)}. Open the app to fix and resend. Help: 0733 700 075.`
+      : `MOTA could not accept your documents: ${String(remarks || "").slice(0, 120)}. Call 0733 700 075 for help.`;
+  const title = status === "approved" ? "You're approved" : status === "correction" ? "Fix your documents" : "Documents not accepted";
+  const payload = { event: "kycReviewed", kycType: type, status };
+  await notificationService.createNotification(user._id, title, text, "in_app", payload);
+  await Promise.allSettled([
+    notificationService.sendPushNotification(user._id, title, text, payload),
+    user.phone ? sendSMS(user.phone, `MOTA: ${text}`, "kyc_reviewed") : null,
+  ]);
+}
+
 async function adminReview(req, res) {
   const type = req.params.type;
   if (!['driver', 'passenger'].includes(type)) return res.status(400).json({ message: "KYC type must be driver or passenger" });
@@ -297,6 +319,9 @@ async function adminReview(req, res) {
     catch (error) { warnings.push('KYC was saved, but referral settlement needs a retry.'); console.error('[KYC] Referral settlement:', error.message); }
   }
   await auditService.log({ actorId: req.user.id, actorRole: req.user.role, action: status === "approved" ? "kyc_verified" : "kyc_reviewed", targetType: type === "driver" ? "DriverKyc" : "PassengerKyc", targetId: record._id, ipAddress: req.ip, metadata: { kycType: type, status, remarks: req.body.remarks, fieldReviews:reviews } });
+  // Tell the person straight away instead of leaving them to keep tapping "Refresh status".
+  try { await notifyReviewed(reviewedUser, type, status, record.remarks); }
+  catch (error) { console.error('[KYC] Review notification:', error.message); }
   res.json({ message: `${type} KYC ${status}`, data: record, warnings });
 }
 

@@ -161,6 +161,49 @@ const assertPassengerVerified = async (passengerId) => {
     }
 };
 
+/**
+ * A passenger may book a driver they know (found by name, plate or phone).
+ * The driver must be approved and drive the vehicle type the passenger chose.
+ */
+const checkRequestedDriver = async (driverId, vehicleType, passengerId) => {
+    if (!mongoose.isValidObjectId(driverId) || String(driverId) === String(passengerId)) throw Object.assign(new Error("That driver could not be found."), { status: 404 });
+    const [driver, kyc] = await Promise.all([
+        User.findOne({ _id: driverId, role: "driver", isActive: true, kycLevel: "full", deletedAt: null }).select("_id"),
+        DriverKyc.findOne({ userId: driverId, status: "approved" }).select("vehicleType"),
+    ]);
+    if (!driver || !kyc) throw Object.assign(new Error("That driver could not be found."), { status: 404 });
+    const driverType = kyc.vehicleType === "car" ? "car" : "motor";
+    if (driverType !== vehicleType) throw Object.assign(new Error(driverType === "car" ? "This driver drives a car. Choose Car to book them." : "This driver rides a moto. Choose Moto to book them."), { status: 400, code: "WRONG_VEHICLE" });
+    return driver._id;
+};
+
+/** Is this driver online, recently located and not on a trip? */
+const driverIsFree = async (driverId) => {
+    const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000);
+    const online = await User.exists({ _id: driverId, role: "driver", isOnline: true, isActive: true, lastLocationAt: { $gte: fiveMinAgo } });
+    if (!online) return false;
+    return !(await Ride.exists({ driverId, rideStatus: { $in: DRIVER_ACTIVE } }));
+};
+
+/** The chosen driver said no, did not answer, or is unavailable: open the request to nearby drivers. */
+const releaseRequestedDriver = async (ride, why) => {
+    const updated = await Ride.findOneAndUpdate(
+        { _id: ride._id, requestedDriverId: { $ne: null }, requestedDriverDeclinedAt: null },
+        { $set: { requestedDriverDeclinedAt: new Date() } },
+        { returnDocument: "after" },
+    );
+    if (!updated) return false;
+    ride.requestedDriverDeclinedAt = updated.requestedDriverDeclinedAt;
+    const passenger = await User.findById(ride.passengerId).select("phone email firstName");
+    const message = why === "declined"
+        ? "The driver you chose can't take this ride. MOTA is now asking other drivers nearby."
+        : why === "busy"
+            ? "The driver you chose is offline or on another trip. MOTA is now asking other drivers nearby."
+            : "The driver you chose didn't answer. MOTA is now asking other drivers nearby.";
+    await notifyUser(passenger, "Finding another driver", message, "requestedDriverUnavailable", { rideId: ride._id, rideStatus: ride.rideStatus, reason: why }).catch(() => {});
+    return true;
+};
+
 const requestRide = async (passengerId, pickup, destination, offeredFare, backupDrivers = 1, passengers = 1, paymentMethod = "momo", scheduledDate = null, scheduledTime = null, options = {}) => {
     await assertPassengerVerified(passengerId);
     // Validate coordinates
@@ -169,6 +212,7 @@ const requestRide = async (passengerId, pickup, destination, offeredFare, backup
     }
     const vehicleType = normalizeVehicleType(options.vehicleType);
     const rideType = options.rideType === "parcel" ? "parcel" : "ride";
+    const requestedDriverId = options.requestedDriverId ? await checkRequestedDriver(options.requestedDriverId, vehicleType, passengerId) : null;
     passengers = rideType === "parcel" ? 1 : Number(passengers);
     if (!Number.isInteger(passengers) || passengers < 1 || passengers > MAX_PASSENGERS[vehicleType]) {
         throw new Error(vehicleType === "motor" ? "A moto ride takes one passenger." : "A car ride takes 1 to 4 passengers.");
@@ -240,6 +284,7 @@ const requestRide = async (passengerId, pickup, destination, offeredFare, backup
         scheduledTime,
         scheduledAt,
         rideStatus: scheduledAt ? "scheduled" : "requested",
+        requestedDriverId,
         ridePin: generatePin(),
         requestedAt: new Date(),
         });
@@ -278,7 +323,16 @@ const offerPayload = async (ride, driver) => {
         parcel: ride.rideType === "parcel" ? { size: ride.parcel?.size, description: ride.parcel?.description } : undefined,
         scheduledDate: ride.scheduledDate,
         scheduledTime: ride.scheduledTime,
+        // The request closes for everyone at this time if nobody takes it.
+        expiresAt: offerExpiresAt(ride),
+        // The passenger chose this driver by name, plate or phone.
+        requestedYou: !!ride.requestedDriverId && String(ride.requestedDriverId) === String(driver?._id),
     };
+};
+
+const offerExpiresAt = (ride) => {
+    const start = ride.requestedAt || ride.createdAt;
+    return start ? new Date(new Date(start).getTime() + Number(process.env.RIDE_SEARCH_TIMEOUT_MINUTES || 10) * 60000) : null;
 };
 
 const sendOffer = async (ride, driver) => {
@@ -290,6 +344,26 @@ const sendOffer = async (ride, driver) => {
 
 const dispatchRide = async (ride) => {
     const { pickup } = ride;
+    if (ride.requestedDriverId && !ride.requestedDriverDeclinedAt) {
+        const asked = (ride.notifiedDrivers || []).some((id) => String(id) === String(ride.requestedDriverId));
+        if (!asked && await driverIsFree(ride.requestedDriverId)) {
+            const active = await Ride.findOneAndUpdate(
+                { _id: ride._id, rideStatus: { $in: ["requested", "searching"] } },
+                { $set: { rideStatus: "searching", lastDispatchAt: new Date() }, $addToSet: { notifiedDrivers: ride.requestedDriverId } },
+                { returnDocument: "after" }
+            );
+            if (!active) return { ride, nearbyDrivers: [], cancelled: true };
+            const driver = await User.findById(ride.requestedDriverId).select("_id phone email lastLocation");
+            await sendOffer(active, driver).catch((error) => console.error("Ride offer delivery failed:", error.message));
+            ride.rideStatus = active.rideStatus;
+            return {
+                ride: { _id: ride._id, rideStatus: ride.rideStatus, offeredFare: ride.offeredFare, estimatedDistanceKm: ride.estimatedDistanceKm, estimatedDurationMin: ride.estimatedDurationMin, driversNotified: 1, requestedDriver: true },
+                nearbyDrivers: [driver],
+            };
+        }
+        // Already asked with no answer in time, or not free right now: ask nearby drivers instead.
+        await releaseRequestedDriver(ride, asked ? "no_answer" : "busy");
+    }
     const baseRadius = await systemSettingService.getSetting("ride_search_radius_km", 5);
     // Each dispatch round widens the search (up to 3x) and skips drivers already asked.
     const radius = Math.min(baseRadius * (1 + 0.5 * (ride.dispatchRound || 0)), baseRadius * 3);
@@ -509,6 +583,12 @@ const declineRide = async (driverId, rideId) => {
     const ride = await Ride.findOneAndUpdate({ _id: rideId, notifiedDrivers: driverId }, { $addToSet: { declinedDrivers: driverId } }, { returnDocument: "after" });
     if (!ride) throw new Error(await Ride.exists({ _id: rideId }) ? "You were not notified for this ride." : "Ride not found.");
 
+    if (ride.rideStatus === "searching" && ride.requestedDriverId && String(ride.requestedDriverId) === String(driverId) && !ride.requestedDriverDeclinedAt) {
+        await releaseRequestedDriver(ride, "declined");
+        sendLater(() => dispatchRide(ride));
+        return { declined: true };
+    }
+
     // Keep the request open for other drivers and caller-support assignment.
     if (ride.rideStatus === "searching" && everyoneDeclined(ride)) {
         sendLater(() => dispatchRide(ride));
@@ -554,10 +634,10 @@ const getDriverRequests = async (driverId) => {
         rideStatus: "searching",
         notifiedDrivers: driverId,
         declinedDrivers: { $ne: driverId },
-    }).select("rideType vehicleType parcel.size parcel.description paymentMethod fare maximumFare counterOffers pickup destination offeredFare estimatedDistanceKm estimatedDurationMin passengers scheduledDate scheduledTime requestedAt").sort({ requestedAt: -1 }).lean();
-    return Promise.all(rides.map(async ({ counterOffers, ...ride }) => {
+    }).select("rideType vehicleType parcel.size parcel.description paymentMethod fare maximumFare counterOffers pickup destination offeredFare estimatedDistanceKm estimatedDurationMin passengers scheduledDate scheduledTime requestedAt requestedDriverId").sort({ requestedAt: -1 }).lean();
+    return Promise.all(rides.map(async ({ counterOffers, requestedDriverId, ...ride }) => {
         const earning = await walletService.calculateCommission(ride.fare ?? ride.offeredFare);
-        const offer = await offerPayload(ride, driver);
+        const offer = await offerPayload({ ...ride, requestedDriverId }, driver);
         const mine = (counterOffers || []).find((o) => o.status === "pending" && String(o.driverId) === String(driverId));
         return { ...ride, ...offer, pickup: { ...ride.pickup, ...offer.pickup }, destination: { ...ride.destination, ...offer.destination }, ...(mine ? { counterSent: mine.amount } : {}), driverEarning: earning.driverEarning, commissionAmount: earning.commission, commissionRate: earning.commissionRate };
     }));
@@ -677,6 +757,74 @@ const recordCashCollected = async (ride) => {
     return updated || Ride.findById(ride._id);
 };
 
+// How long the driver waits before the app lets them act alone (seconds).
+const waits = () => ({
+    finish: Number(process.env.STOP_CONFIRM_WAIT_SECONDS || 180),
+    noShow: Number(process.env.NO_SHOW_WAIT_SECONDS || 300),
+    momo: Number(process.env.MOMO_PENDING_WAIT_SECONDS || 180),
+});
+const secondsSince = (date) => date ? (Date.now() - new Date(date).getTime()) / 1000 : Infinity;
+
+/**
+ * The passenger never confirmed the end of the trip (phone off, walked away).
+ * After the wait, the driver finishes it. Wallet rides are charged as if the
+ * passenger had confirmed; if the wallet is short, the driver collects cash.
+ */
+const driverFinishTrip = async (driverId, rideId) => {
+    const ride = await Ride.findOne({ _id: rideId, driverId });
+    if (!ride) throw Object.assign(new Error("Ride not found."), { status: 404 });
+    if (["awaiting_payment", "completed"].includes(ride.rideStatus)) return ride;
+    if (ride.rideStatus !== "stop_requested") throw Object.assign(new Error("End the ride first."), { status: 409 });
+    const left = Math.ceil(waits().finish - secondsSince(ride.stopRequestedAt));
+    if (left > 0) throw Object.assign(new Error(`Give the passenger ${left} more seconds to confirm.`), { status: 409, code: "WAIT", retryAfter: left });
+    let finished;
+    try {
+        finished = await confirmStop(ride.passengerId, rideId);
+    } catch (error) {
+        // Not enough in the passenger's wallet: the driver collects the fare in cash instead.
+        if (ride.paymentMethod !== "wallet") throw error;
+        finished = await Ride.findOneAndUpdate(
+            { _id: rideId, driverId, rideStatus: "stop_requested" },
+            { $set: { rideStatus: "awaiting_payment", stopConfirmedAt: new Date(), actualDurationMin: rideDuration(ride), paymentMethod: "cash", switchedToCashAt: new Date() } },
+            { returnDocument: "after" },
+        ) || await Ride.findById(rideId);
+    }
+    await Ride.updateOne({ _id: rideId }, { $set: { finishedWithoutPassengerConfirmation: true } });
+    finished.finishedWithoutPassengerConfirmation = true;
+    const passenger = await User.findById(ride.passengerId).select("phone email");
+    await notifyUser(passenger, "Trip ended", `Your driver ended the trip because it wasn't confirmed in the app. Fare: ${ride.fare} RWF. If something is wrong, report it from your ride history or call 0733 700 075.`, "rideStopConfirmed", { rideId: ride._id, rideStatus: finished.rideStatus }).catch(() => {});
+    return finished;
+};
+
+/**
+ * A MoMo or wallet payment failed or never came: the driver takes cash and finishes.
+ * Refused while a MoMo prompt is still live, so the passenger is never charged twice.
+ */
+const collectCashInstead = async (driverId, rideId) => {
+    const ride = await Ride.findOne({ _id: rideId, driverId });
+    if (!ride) throw Object.assign(new Error("Ride not found."), { status: 404 });
+    if (ride.rideStatus === "completed") return claimFare(driverId, rideId);
+    if (ride.rideStatus !== "awaiting_payment") throw Object.assign(new Error("The trip has not ended yet."), { status: 409 });
+    if (ride.paymentStatus === "successful") return claimFare(driverId, rideId);
+    if (ride.paymentMethod !== "cash") {
+        const pending = ride.paypackRef ? await Transaction.findOne({ paypackRef: ride.paypackRef, status: "pending" }).select("createdAt") : null;
+        if (pending) {
+            const left = Math.ceil(waits().momo - secondsSince(pending.createdAt));
+            if (left > 0) throw Object.assign(new Error(`The passenger's MoMo payment is still waiting. Try again in ${left} seconds.`), { status: 409, code: "WAIT", retryAfter: left });
+            await Transaction.updateOne({ _id: pending._id, status: "pending" }, { $set: { status: "failed", description: `MoMo payment for ride ${ride._id} timed out; fare collected in cash` } });
+        }
+        const switched = await Ride.findOneAndUpdate(
+            { _id: rideId, driverId, rideStatus: "awaiting_payment", paymentStatus: { $ne: "successful" } },
+            { $set: { paymentMethod: "cash", switchedToCashAt: new Date(), paymentStatus: "pending" }, $unset: { paypackRef: 1 } },
+            { returnDocument: "after" },
+        );
+        if (!switched) return claimFare(driverId, rideId);
+        const passenger = await User.findById(ride.passengerId).select("phone email");
+        await notifyUser(passenger, "Paid in cash", `Your driver recorded the ${ride.fare} RWF fare as paid in cash.`, "paymentUpdate", { rideId: ride._id, paymentStatus: "successful" }).catch(() => {});
+    }
+    return claimFare(driverId, rideId);
+};
+
 const claimFare = async (driverId, rideId) => {
     let ride = await Ride.findOne({ _id: rideId, driverId });
     if (!ride) throw new Error("Ride not found.");
@@ -691,6 +839,8 @@ const claimFare = async (driverId, rideId) => {
         ride.fareClaimedAt = new Date();
         await ride.save();
     }
+    // Pay any commission still owed from cash rides out of what is now in the wallet.
+    await walletService.settleOwedCommissionQuietly(driverId);
     const wallet = await Wallet.findOne({ driverId });
     return { ride, balance: wallet?.balance || 0 };
 };
@@ -835,9 +985,16 @@ const completeRide = async (driverId, rideId) => {
 // 9. CANCEL RIDE
 // ═══════════════════════════════════════════════════════════════════════════
 
-const cancelRide = async (userId, rideId, reason) => {
+const cancelRide = async (userId, rideId, reason, code) => {
     const ride = await Ride.findById(rideId);
     if (!ride) throw new Error("Ride not found.");
+    const noShow = code === "passenger_no_show";
+    if (noShow) {
+        if (ride.driverId?.toString() !== userId.toString()) throw new Error("Only the driver can report that the passenger didn't come.");
+        if (ride.rideStatus !== "arrived") throw new Error("Tap I've arrived at the pickup first, then wait for the passenger.");
+        const left = Math.ceil(waits().noShow - secondsSince(ride.arrivedAt));
+        if (left > 0) throw Object.assign(new Error(`Wait ${Math.ceil(left / 60)} more minute(s) for the passenger.`), { code: "WAIT", retryAfter: left });
+    }
 
     const cancellableStatuses = ["scheduled", "requested", "searching", "accepted", "approaching", "arrived", "start_requested", "in_progress"];
     if (!cancellableStatuses.includes(ride.rideStatus)) {
@@ -881,6 +1038,7 @@ const cancelRide = async (userId, rideId, reason) => {
     ride.cancellationReason = reason || "No reason provided";
     ride.cancelledAt = new Date();
     ride.cancellationRequiresReview = startedCancellation;
+    if (ride.driverId?.toString() === userId.toString()) ride.cancellationCode = noShow ? "passenger_no_show" : "driver_other";
     if (startedCancellation) {
         const supportCase = await SupportCase.create({ customerId: ride.passengerId, driverId: ride.driverId, rideId: ride._id, category: "cancellation", subject: "Passenger cancelled an in-progress ride", description: ride.cancellationReason, priority: "high", status: "open", createdBy: userId, escalated: true });
         ride.supportCaseId = supportCase._id;
@@ -894,7 +1052,7 @@ const cancelRide = async (userId, rideId, reason) => {
         await notifyUser(driver, "Ride cancelled", "The passenger cancelled the ride.", "rideCancelled", { rideId: ride._id, rideStatus: "cancelled" }).catch(() => {});
     } else if (isDriver && ride.passengerId) {
         const passenger = await User.findById(ride.passengerId).select("phone email");
-        await notifyUser(passenger, "Driver cancelled", "Your driver cancelled the ride. Request again and MOTA will find another driver.", "rideCancelled", { rideId: ride._id, rideStatus: "cancelled" }).catch(() => {});
+        await notifyUser(passenger, noShow ? "Driver left" : "Driver cancelled", noShow ? "Your driver waited at the pickup but couldn't find you, so the ride was cancelled. Book again when you're ready." : "Your driver cancelled the ride. Request again and MOTA will find another driver.", "rideCancelled", { rideId: ride._id, rideStatus: "cancelled", reason: noShow ? "passenger_no_show" : undefined }).catch(() => {});
     }
 
     return ride;
@@ -1171,4 +1329,7 @@ module.exports = {
     setDriverAvailability,
     updateDriverLocation,
     expireStaleRequests,
+    driverFinishTrip,
+    collectCashInstead,
+    waits,
 };

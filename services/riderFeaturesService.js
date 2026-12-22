@@ -74,6 +74,15 @@ async function rideView(rideDoc, viewerId) {
     };
     if (isDriver) {
         view.driverEarning = ride.driverEarning; view.commissionAmount = ride.commissionAmount;
+        // Timers for the trip screen: when the driver may finish alone, or leave after a no-show.
+        const w = engine.waits();
+        view.stopRequestedAt = ride.stopRequestedAt;
+        view.serverNow = new Date();
+        view.waits = { finishSeconds: w.finish, noShowSeconds: w.noShow, momoSeconds: w.momo };
+        view.finishedWithoutPassengerConfirmation = ride.finishedWithoutPassengerConfirmation === true;
+        view.switchedToCashAt = ride.switchedToCashAt;
+        view.cancellationCode = ride.cancellationCode;
+        view.requestedYou = !!ride.requestedDriverId && same(ride.requestedDriverId, viewerId);
         if (ride.passengerLocation?.latitude != null && ["accepted", "approaching", "arrived", "start_requested"].includes(ride.rideStatus)) view.passengerLocation = ride.passengerLocation;
     }
     if (isPassenger) {

@@ -219,9 +219,12 @@ const getWalletSummary = async (driverId) => {
     const monthData = monthAgg[0] || { income: 0, expenses: 0, totalFees: 0, count: 0 };
     const allTimeData = allTimeAgg[0] || { income: 0, expenses: 0, totalFees: 0, count: 0 };
 
+    const commissionOwed = await owedCommission(objectId);
     return {
         // ── Core balance ────────────────────────────────────────────
         balance: wallet.balance,
+        // Commission from cash rides not yet paid; taken from the wallet when money comes in.
+        commissionOwed,
         heldBalance: wallet.heldBalance || 0,
         fuelCredits: wallet.fuelCredits || 0,
 
@@ -354,8 +357,60 @@ const settleCashInTransaction = async (transactionId, payload) => {
         );
         credited = true;
     });
+    if (credited && wallet) await settleOwedCommissionQuietly(wallet.driverId);
     return { credited, wallet };
 };
+
+/** Total commission the driver still owes MOTA from cash rides (pending "commission" rows). */
+const owedCommission = async (driverId) => {
+    const id = typeof driverId === "string" ? mongoose.Types.ObjectId.createFromHexString(driverId) : driverId;
+    const [row] = await Transaction.aggregate([
+        { $match: { driverId: id, type: "commission", status: "pending" } },
+        { $group: { _id: null, total: { $sum: { $abs: "$amount" } } } },
+    ]);
+    return row?.total || 0;
+};
+
+class NotEnoughBalance extends Error {}
+
+/**
+ * Pay the commission a driver owes from cash rides, oldest first, out of the wallet,
+ * for as long as the wallet holds enough for the next one. Each row is paid in its own
+ * transaction, so retries and parallel calls never take the same commission twice.
+ * Called whenever money reaches the wallet, and before a cash-out.
+ */
+const settleOwedCommission = async (driverId) => {
+    let settled = 0, count = 0;
+    const owed = await Transaction.find({ driverId, type: "commission", status: "pending" }).sort({ createdAt: 1 }).limit(200);
+    for (const row of owed) {
+        const amount = Math.abs(row.amount);
+        let paid = false;
+        try {
+            await mongoose.connection.transaction(async (session) => {
+                const claimed = await Transaction.findOneAndUpdate(
+                    { _id: row._id, status: "pending" },
+                    { $set: { status: "successful", description: `${row.description || "Commission"} · paid from wallet` } },
+                    { returnDocument: "after", session },
+                );
+                if (!claimed) return;
+                const wallet = await Wallet.findOneAndUpdate({ driverId, balance: { $gte: amount } }, { $inc: { balance: -amount } }, { returnDocument: "after", session });
+                if (!wallet) throw new NotEnoughBalance();
+                paid = true;
+            });
+        } catch (error) {
+            if (error instanceof NotEnoughBalance) break;
+            throw error;
+        }
+        if (paid) { settled += amount; count += 1; }
+    }
+    return { settled, count };
+};
+
+/** Same, for call sites that must not fail because of it. */
+const settleOwedCommissionQuietly = (driverId) => settleOwedCommission(driverId).catch((error) => {
+    console.error("[wallet] Settling owed commission failed:", error.message);
+    return { settled: 0, count: 0 };
+});
 
 /**
  * Calculate ride commission from system settings
@@ -546,6 +601,9 @@ module.exports = {
     creditWallet,
     debitWallet,
     settleCashInTransaction,
+    owedCommission,
+    settleOwedCommission,
+    settleOwedCommissionQuietly,
     calculateCommission,
     creditRidePayment,
     agentCashIn,
