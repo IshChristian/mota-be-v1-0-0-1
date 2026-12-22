@@ -21,6 +21,9 @@ const driverKycSchema = new mongoose.Schema({
   plateNumber: { type: String, required: true, trim: true },
   vehicleType: { type: String, enum: ["car", "moto"], required: true },
   powertrain: { type: String, enum: ["electric", "diesel", "petrol"], required: true },
+  // Optional, shown to passengers who tap the vehicle on the map (e.g. "TVS Apache", "Toyota Corolla").
+  vehicleName: { type: String, trim: true, maxlength: 60 },
+  vehicleColor: { type: String, trim: true, maxlength: 30 },
   cooperativeName: { type: String, trim: true },
   drivingLicenseExpiresAt: Date,
   transportPermitExpiresAt: Date,

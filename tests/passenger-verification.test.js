@@ -19,12 +19,17 @@ const register = (body) => request(app).post("/api/auth/register").send({
     firstName: "New", lastName: "User", phone: `078${String(6000000 + ++seq).slice(-7)}`, nationalId: `1199880${String(200000000 + seq)}`, password: "Passw0rd!x", ...body,
 });
 
-test("passenger sign-up needs an email", async () => {
-    const res = await register({ role: "client" });
-    assert.equal(res.status, 400);
-    assert.equal(res.body.message, "Email is required for passengers.");
-    const ok = await register({ role: "client", email: `rider${seq}@mota.test` });
+test("passenger sign-up needs only name, phone and password", async () => {
+    const ok = await register({ role: "client", nationalId: undefined });
     assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.ok(ok.body.token);
+    const withEmail = await register({ role: "client", email: `rider${seq}@mota.test` });
+    assert.equal(withEmail.status, 201, JSON.stringify(withEmail.body));
+});
+
+test("driver sign-up still needs a national ID", async () => {
+    const res = await register({ role: "driver", nationalId: undefined });
+    assert.equal(res.status, 400);
 });
 
 test("driver sign-up without email still works", async () => {

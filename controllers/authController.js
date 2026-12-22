@@ -25,23 +25,20 @@ const register = async (req, res) => {
             return res.status(400).json({ message: "Choose passenger or driver." });
         }
         const cleanPhone = phone?.trim() || null;
-        // Passengers confirm an email before their first ride (SMS is unreliable), so they must give one.
-        if ((role || "client") === "client" && !email?.trim()) {
-            return res.status(400).json({ message: "Email is required for passengers." });
-        }
         const cleanNationalId = nationalId?.trim() || null;
         const cleanEmail = email?.trim() || null;
+        // Passengers sign up with name, phone and password only. They confirm an email and submit
+        // their ID when they first request a ride (VERIFY_TO_RIDE). Drivers still give their ID here.
+        const isPassenger = (role || "client") === "client";
 
-        if (!firstName || !lastName || !cleanPhone || !cleanNationalId) {
-            return res.status(400).json({ message: "firstName, lastName, phone, and nationalId are required" });
+        if (!firstName || !lastName || !cleanPhone || (!isPassenger && !cleanNationalId)) {
+            return res.status(400).json({ message: isPassenger ? "firstName, lastName and phone are required" : "firstName, lastName, phone, and nationalId are required" });
         }
 
         // Only include fields in the $or query when they actually have a value
         // This prevents empty-string from causing false-positive unique index matches
-        const orQuery = [
-            { phone: cleanPhone },
-            { nationalId: cleanNationalId },
-        ];
+        const orQuery = [{ phone: cleanPhone }];
+        if (cleanNationalId) orQuery.push({ nationalId: cleanNationalId });
         if (cleanEmail) orQuery.push({ email: cleanEmail });
 
         const existingUser = await User.findOne({ $or: orQuery });
@@ -50,7 +47,7 @@ const register = async (req, res) => {
             let conflictValue = "";
             if (cleanEmail && existingUser.email === cleanEmail) { conflict = "email"; conflictValue = cleanEmail; }
             else if (existingUser.phone === cleanPhone) { conflict = "phone"; conflictValue = cleanPhone; }
-            else if (existingUser.nationalId === cleanNationalId) { conflict = "national ID"; conflictValue = cleanNationalId; }
+            else if (cleanNationalId && existingUser.nationalId === cleanNationalId) { conflict = "national ID"; conflictValue = cleanNationalId; }
             console.warn(`[register] Duplicate conflict on '${conflict}': ${conflictValue}`);
             return res.status(400).json({ message: `User with this ${conflict} already exists`, conflict, value: conflictValue });
         }
@@ -68,7 +65,7 @@ const register = async (req, res) => {
             lastName: lastName.trim(),
             phone: cleanPhone,
             email: cleanEmail || undefined,   // store undefined so sparse index skips it
-            nationalId: cleanNationalId,
+            nationalId: cleanNationalId || undefined,
             role: role || "client",
             referralCode: userReferralCode,
             referredBy: referral?.referrer._id,
@@ -155,12 +152,12 @@ const register = async (req, res) => {
 };
 
 /** Start a signed-in session (login, and registration now that sign-up needs no phone code). */
-const createLoginSession = async (user, req) => {
+const createLoginSession = async (user, req, method = "password") => {
     await require("../services/driverSessionAvailability").beginDriverSession(user);
     const sessionId = crypto.randomUUID();
     await Session.create({ userId: user._id, sessionId, userAgent: req.get('user-agent'), ipAddress: req.ip, expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) });
     const token = authService.generateToken(user, sessionId);
-    await require("../services/auditService").log({actorId:user._id,actorRole:user.role,action:"authentication_succeeded",targetType:"Session",metadata:{method:"password"},ipAddress:req.ip});
+    await require("../services/auditService").log({actorId:user._id,actorRole:user.role,action:"authentication_succeeded",targetType:"Session",metadata:{method},ipAddress:req.ip});
     return { token, user: { id: user._id, firstName: user.firstName, lastName: user.lastName, phone: user.phone, email: user.email, role: user.role, isVerified: user.isVerified, isEmailVerified: user.isEmailVerified, isActive: user.isActive, registrationPaid: user.registrationPaid, registrationStatus: user.registrationStatus, kycLevel: user.kycLevel, permissions: user.roleId?.permissions || [] } };
 };
 
@@ -182,15 +179,22 @@ const login = async (req, res) => {
             .select("+tokenVersion")
             .populate("roleId", "name permissions");
 
-        if (!user || (!user.password && !user.googleId)) {
-            return res.status(401).json({ message: "Invalid credentials" });
+        if (!user) return res.status(401).json({ message: "Invalid credentials" });
+        // An account made with Google has no password: any password used to be accepted here.
+        if (!user.password) {
+            return res.status(401).json({ message: user.googleId ? "This account uses Google. Tap \"Continue with Google\" to sign in." : "Invalid credentials", code: user.googleId ? "USE_GOOGLE" : undefined });
         }
+        const isMatch = await bcrypt.compare(password, user.password);
+        if (!isMatch) return res.status(401).json({ message: "Invalid credentials" });
 
-        if (user.password) {
-            const isMatch = await bcrypt.compare(password, user.password);
-            if (!isMatch) return res.status(401).json({ message: "Invalid credentials" });
-        }
+        return finishSignIn(user, req, res, "password");
+    } catch (error) {
+        res.status(500).json({ message: "Server error", error: error.message });
+    }
+};
 
+/** After the password or Google check: activation rules, 2FA, then the session. */
+const finishSignIn = async (user, req, res, method, status = 200) => {
         await require('../services/driverActivation').activateFullKycDriver(user);
         const onboardingDriver = user.role === "driver" && user.registrationStatus !== "approved" && !user.deletedAt;
         // Passengers left inactive only because they never got an SMS code (SMS has been down since
@@ -211,9 +215,72 @@ const login = async (req, res) => {
             });
         }
 
-        const session = await createLoginSession(user, req);
-        res.status(200).json({ message: "Login success", ...session });
+        const session = await createLoginSession(user, req, method);
+        return res.status(status).json({ message: "Login success", ...session });
+};
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Sign in or sign up with Google. The app sends Google's ID token. A known account (by Google ID,
+ * or by the same confirmed email) signs in. A new person first gets { needsProfile } with what
+ * Google told us, then sends the token again with a phone number (and role) to create the account.
+ * Google already confirmed the email, so isEmailVerified is set.
+ */
+const googleSignIn = async (req, res) => {
+    try {
+        const { idToken, role, phone, firstName, lastName, referralCode } = req.body || {};
+        const google = await require("../services/googleIdToken").verifyGoogleIdToken(idToken);
+        if (!google.email || !google.emailVerified) return res.status(400).json({ message: "Your Google account has no confirmed email." });
+
+        let user = await User.findOne({ googleId: google.sub }).select("+tokenVersion").populate("roleId", "name permissions");
+        if (!user) {
+            user = await User.findOne({ email: { $regex: `^${escapeRegex(google.email)}$`, $options: "i" } }).select("+tokenVersion").populate("roleId", "name permissions");
+            if (user) {
+                if (user.googleId && user.googleId !== google.sub) return res.status(409).json({ message: "This email is linked to another Google account." });
+                user.googleId = google.sub;
+                user.isEmailVerified = true;
+                if (!user.avatarUrl && google.picture) user.avatarUrl = google.picture;
+                await user.save();
+            }
+        }
+        if (user) return finishSignIn(user, req, res, "google");
+
+        const cleanPhone = typeof phone === "string" ? phone.trim() : "";
+        if (!cleanPhone) {
+            return res.status(200).json({ needsProfile: true, profile: { email: google.email, firstName: google.firstName, lastName: google.lastName } });
+        }
+        const newRole = role === "driver" ? "driver" : "client";
+        const first = String(firstName || google.firstName || "").trim();
+        const last = String(lastName || google.lastName || "").trim();
+        if (!first || !last) return res.status(400).json({ message: "Add your first and last name." });
+        if (await User.exists({ phone: cleanPhone })) {
+            return res.status(400).json({ message: "This phone number already has a MOTA account. Sign in with your phone and password.", conflict: "phone", value: cleanPhone });
+        }
+
+        const referral = await referralService.resolveReferral(referralCode, newRole);
+        const created = await User.create({
+            firstName: first,
+            lastName: last,
+            phone: cleanPhone,
+            email: google.email,
+            isEmailVerified: true,
+            googleId: google.sub,
+            avatarUrl: google.picture || undefined,
+            role: newRole,
+            referralCode: `MOTA-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
+            referredBy: referral?.referrer._id,
+            referralReward: referral?.reward,
+            isActive: newRole === "client",
+        });
+        if (referral) {
+            try { await referralService.recordReferral(created); } catch { console.error("Referral record deferred; attribution is saved on the user."); }
+        }
+        void notifyNewSignup(created);
+        const fresh = await User.findById(created._id).select("+tokenVersion").populate("roleId", "name permissions");
+        return finishSignIn(fresh, req, res, "google", 201);
     } catch (error) {
+        if (error.status) return res.status(error.status).json({ message: error.message });
         res.status(500).json({ message: "Server error", error: error.message });
     }
 };
@@ -613,6 +680,7 @@ const getRegistrationApproval = async (req, res) => {
 module.exports = {
     register,
     login,
+    googleSignIn,
     logout,
     refreshToken,
     verifyEmail,

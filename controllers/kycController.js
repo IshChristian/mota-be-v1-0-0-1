@@ -5,7 +5,7 @@ const mongoose = require("mongoose");
 const auditService = require("../services/auditService");
 
 const passengerFields = ["nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone"];
-const driverFields = ["driverCategory", "nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "drivingLicenseNumber", "drivingLicenseDocument", "drivingLicenseExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "insuranceDocument", "insuranceExpiresAt", "vehicleRegistrationDocument", "vehicleRegistrationExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "plateNumber", "vehicleType", "powertrain", "cooperativeName"];
+const driverFields = ["driverCategory", "nationalIdNumber", "nationalIdFront", "nationalIdBack", "selfie", "drivingLicenseNumber", "drivingLicenseDocument", "drivingLicenseExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "insuranceDocument", "insuranceExpiresAt", "vehicleRegistrationDocument", "vehicleRegistrationExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "plateNumber", "vehicleType", "powertrain", "cooperativeName", "vehicleName", "vehicleColor"];
 const pick = (source, fields) => fields.reduce((out, key) => { if (source[key] !== undefined) out[key] = source[key]; return out; }, {});
 const isPassenger = (role) => role === "client" || role === "passenger";
 
@@ -17,7 +17,8 @@ const DRIVER_REQUIRED = ["nationalIdNumber", "nationalIdFront", "nationalIdBack"
 const PUBLIC_DRIVER_REQUIRED = ["transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt"];
 const ALWAYS_TRACKED_EXPIRY = new Set(["drivingLicenseExpiresAt", "insuranceExpiresAt"]);
 // Documents a driver can add or update later, without sending the whole form for review again.
-const DRIVER_EXTRA_FIELDS = ["technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "cooperativeName", "vehicleRegistrationExpiresAt"];
+const VEHICLE_DETAIL_FIELDS = ["vehicleName", "vehicleColor"];
+const DRIVER_EXTRA_FIELDS = ["technicalInspectionDocument", "technicalInspectionExpiresAt", "vocationalCardDocument", "vocationalCardExpiresAt", "cooperativeName", "vehicleRegistrationExpiresAt", "vehicleName", "vehicleColor"];
 const PRIVATE_EXTRA_FIELDS = ["transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt"];
 const isPublicDriver = (record) => (record?.driverCategory || "public") === "public";
 const driverRequired = (category) => category === "private" ? DRIVER_REQUIRED : [...DRIVER_REQUIRED, ...PUBLIC_DRIVER_REQUIRED];
@@ -148,7 +149,9 @@ async function updateExtras(req, res) {
   if (errors.length) return res.status(400).json({ message: errors.join(" ") });
   if (!Object.keys(set).length) return res.status(400).json({ message: "Add at least one document or detail." });
   // A document needs its expiry date (the vocational card's is optional, as before).
-  for (const [expiry, doc] of [["technicalInspectionExpiresAt", "technicalInspectionDocument"], ["transportPermitExpiresAt", "transportPermitDocument"]]) {
+  // Not checked when only the vehicle's name or colour changes.
+  const onlyVehicleDetails = Object.keys(set).every((key) => VEHICLE_DETAIL_FIELDS.includes(key));
+  if (!onlyVehicleDetails) for (const [expiry, doc] of [["technicalInspectionExpiresAt", "technicalInspectionDocument"], ["transportPermitExpiresAt", "transportPermitDocument"]]) {
     if ((set[doc] || record[doc]) && !(set[expiry] || record[expiry])) return res.status(400).json({ message: `${expiry} is required with ${doc}.` });
   }
   const changed = Object.keys(set);
@@ -177,7 +180,7 @@ async function adminDetail(req,res) {
 }
 
 // ── Staff field edits ───────────────────────────────────────────────────────
-const OPTIONAL_FIELDS = new Set(["dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone", "cooperativeName", "vocationalCardDocument", "vocationalCardExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vehicleRegistrationExpiresAt"]);
+const OPTIONAL_FIELDS = new Set(["vehicleName", "vehicleColor", "dateOfBirth", "residentialAddress", "emergencyContactName", "emergencyContactPhone", "cooperativeName", "vocationalCardDocument", "vocationalCardExpiresAt", "transportPermitNumber", "transportPermitDocument", "transportPermitExpiresAt", "technicalInspectionDocument", "technicalInspectionExpiresAt", "vehicleRegistrationExpiresAt"]);
 const isDocumentField = (key) => /Document$|^nationalIdFront$|^nationalIdBack$|^selfie$/.test(key);
 const isDateField = (key) => /ExpiresAt$|^dateOfBirth$/.test(key);
 
@@ -200,6 +203,8 @@ function cleanKycValue(key, raw) {
     return phone ? [phone] : [null, "emergencyContactPhone must be a valid Rwandan number."];
   }
   if (key === "plateNumber") return [text.toUpperCase().slice(0, 20)];
+  if (key === "vehicleName") return [text.slice(0, 60)];
+  if (key === "vehicleColor") return [text.slice(0, 30)];
   return [text.slice(0, 200)];
 }
 

@@ -76,6 +76,16 @@ router.post("/login", authController.login);
 
 /**
  * @swagger
+ * /api/auth/google:
+ *   post:
+ *     summary: Sign in or sign up with a Google ID token
+ *     tags: [Auth]
+ *     description: Known account → session. New person → { needsProfile, profile }; send again with phone (and role) to create the account.
+ */
+router.post("/google", authController.googleSignIn); // /api/auth rate limits in app.js apply
+
+/**
+ * @swagger
  * /api/auth/verify-otp:
  *   post:
  *     summary: Verify phone via OTP
