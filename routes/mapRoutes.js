@@ -1,9 +1,10 @@
 const express = require("express");
 const axios = require("axios");
-const { protect } = require("../middleware/authMiddleware");
+const { guestOrUser } = require("../middleware/guestAccess");
 
 const router = express.Router();
-router.use(protect);
+// Open to guests too: people plan a trip and see prices before they sign up.
+router.use(guestOrUser);
 
 router.post("/route", async (req, res) => {
   const { origin, destination } = req.body;

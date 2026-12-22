@@ -25,7 +25,7 @@ function buildPipeline(driverId, from, asOf) {
         { $set: { accepted } },
         { $group: {
             _id: null, offers: { $sum: 1 }, accepted: { $sum: { $cond: ['$accepted', 1, 0] } },
-            driverCancelled: { $sum: { $cond: [{ $and: ['$accepted', { $eq: ['$ride.rideStatus', 'cancelled'] }, { $eq: ['$ride.cancelledBy', driverId] }] }, 1, 0] } },
+            driverCancelled: { $sum: { $cond: [{ $and: ['$accepted', { $eq: ['$ride.rideStatus', 'cancelled'] }, { $eq: ['$ride.cancelledBy', driverId] }, { $ne: ['$ride.cancellationCode', 'passenger_no_show'] }] }, 1, 0] } },
             passengerCancelled: { $sum: { $cond: [{ $and: ['$accepted', { $eq: ['$ride.rideStatus', 'cancelled'] }, { $ne: [{ $ifNull: ['$ride.cancelledBy', null] }, null] }, { $eq: ['$ride.cancelledBy', '$ride.passengerId'] }] }, 1, 0] } },
             completed: { $sum: { $cond: [{ $and: ['$accepted', { $eq: ['$ride.rideStatus', 'completed'] }] }, 1, 0] } },
         } },

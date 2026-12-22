@@ -135,6 +135,15 @@ const rideSchema = new mongoose.Schema({
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     cancellationReason: { type: String, trim: true },
     cancellationRequiresReview: { type: Boolean, default: false },
+    // "passenger_no_show": the driver waited at pickup and the passenger never came; not held against the driver.
+    cancellationCode: { type: String, enum: ["passenger_no_show", "driver_other", null], default: null },
+    // A passenger can book one driver they know (searched by name, plate or phone): only that driver gets the request.
+    requestedDriverId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    requestedDriverDeclinedAt: { type: Date },
+    // The passenger never confirmed the end of the trip, so the driver finished it after waiting.
+    finishedWithoutPassengerConfirmation: { type: Boolean, default: false },
+    // A MoMo or wallet payment failed or never came, and the driver collected cash instead.
+    switchedToCashAt: { type: Date },
     heldAmount: { type: Number, default: 0, min: 0 },
     supportCaseId: { type: mongoose.Schema.Types.ObjectId, ref: "SupportCase" },
 

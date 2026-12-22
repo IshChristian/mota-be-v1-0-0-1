@@ -52,7 +52,7 @@ const updateMe = async (req, res) => {
     try {
         const {
             firstName, lastName, emergencyContactName,
-            emergencyContactPhone, preferredPayment, preferredLanguage, avatarUrl,
+            emergencyContactPhone, preferredPayment, preferredLanguage, avatarUrl, nationalId,
         } = req.body;
         if (preferredLanguage !== undefined && !["en", "rw", "fr", "sw"].includes(preferredLanguage)) {
             return res.status(400).json({ message: "preferredLanguage must be en, rw, fr or sw" });
@@ -75,6 +75,19 @@ const updateMe = async (req, res) => {
         };
         if (emergencyContactName && emergencyContactPhone && preferredPayment) {
             updates.passengerProfileCompleted = true;
+        }
+        // A passenger adds their national ID number once (needed to book). Changing it afterwards
+        // goes through support, so a lost phone can't be used to swap the identity on an account.
+        if (nationalId !== undefined) {
+            const { cleanNationalId, isValidNationalId, NATIONAL_ID_MESSAGE } = require("../utils/nationalId");
+            const idNumber = cleanNationalId(nationalId);
+            if (!["client", "passenger"].includes(req.user.role)) return res.status(400).json({ message: "Drivers change their ID through driver verification." });
+            if (!isValidNationalId(idNumber)) return res.status(400).json({ message: NATIONAL_ID_MESSAGE, field: "nationalId" });
+            const User = require("../models/User");
+            const current = await User.findById(req.user.id).select("nationalId").lean();
+            if (current?.nationalId && current.nationalId !== idNumber) return res.status(409).json({ message: "Your ID number is already saved. Call 0733 700 075 to change it.", field: "nationalId" });
+            if (await User.exists({ nationalId: idNumber, _id: { $ne: req.user.id } })) return res.status(409).json({ message: "This ID number is used by another MOTA account. Call 0733 700 075 for help.", field: "nationalId" });
+            updates.nationalId = idNumber;
         }
         Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
         const user = await userService.updateUser(req.user.id, updates);
