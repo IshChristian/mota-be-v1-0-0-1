@@ -11,7 +11,7 @@ let seq = 0;
 before(async () => { app = await startStack(); User = load("models/User.js"); PassengerKyc = load("models/PassengerKyc.js"); });
 after(stopStack);
 
-const MSG = "Confirm your email and submit your ID before booking a ride.";
+const MSG = "Confirm your email and add your national ID number before booking a ride.";
 const doc = "https://res.cloudinary.com/test/doc.jpg";
 const kyc = (userId, status) => PassengerKyc.create({ userId, nationalIdNumber: `1199880${String(100000000 + ++seq)}`, nationalIdFront: doc, nationalIdBack: doc, selfie: doc, status });
 const fresh = async (extra) => makePassenger({ withoutKyc: true, isEmailVerified: false, ...extra });

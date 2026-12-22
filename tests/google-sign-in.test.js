@@ -88,3 +88,15 @@ test("a Google-only account can't be signed into with any password", async () =>
     assert.equal(res.body.code, "USE_GOOGLE");
     assert.equal(res.body.token, undefined);
 });
+
+test("Google sign-up saves the ID number given with the phone", async () => {
+    const nationalId = `11990${String(90000000000 + ++seq)}`;
+    const bad = await google({ idToken: token(), phone: phone(), nationalId: "12" });
+    assert.equal(bad.status, 400);
+    const res = await google({ idToken: token(), phone: phone(), nationalId: `${nationalId.slice(0, 5)} ${nationalId.slice(5)}` });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal((await User.findById(res.body.user.id)).nationalId, nationalId);
+    const taken = await google({ idToken: token(), phone: phone(), nationalId });
+    assert.equal(taken.status, 400);
+    assert.equal(taken.body.field, "nationalId");
+});
